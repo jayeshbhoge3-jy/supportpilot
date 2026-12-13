@@ -9,9 +9,11 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from supportpilot import __version__
+from supportpilot.adapters.llm.factory import build_llm
 from supportpilot.api.errors import Problem, problem_response
 from supportpilot.api.health import router as health_router
 from supportpilot.api.middleware import RequestIDMiddleware
@@ -27,9 +29,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        log.info("app_started", env=settings.env, version=__version__)
-        yield
-        log.info("app_stopped")
+        redis: Redis | None = (
+            Redis.from_url(settings.redis_url, decode_responses=True)
+            if settings.llm_mode == "live"
+            else None
+        )
+        gateway = build_llm(settings, redis)
+        app.state.gateway = gateway
+        log.info(
+            "app_started",
+            env=settings.env,
+            version=__version__,
+            llm_mode=settings.llm_mode,
+        )
+        try:
+            yield
+        finally:
+            await gateway.aclose()
+            if redis is not None:
+                await redis.aclose()
+            log.info("app_stopped")
 
     app = FastAPI(
         title="SupportPilot API",

@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     tier_judge_chain: str = "gemini:gemini-2.0-flash"
     provider_timeout_s: int = 20
     provider_max_attempts: int = 2
+    # provider:rpm:rpd, conservative free-tier windows (docs/free-tier-snapshot.md).
+    provider_quotas: str = "groq:30:1000,gemini:10:250,openrouter:20:50"
     circuit_failure_threshold: int = 3
     circuit_window_s: int = 60
     circuit_open_s: int = 60

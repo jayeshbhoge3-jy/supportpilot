@@ -52,6 +52,7 @@ dev = [
   "mypy>=1.13",
   "import-linter>=2.1",
   "respx>=0.22",
+  "httpx2>=2.0",
   "schemathesis>=3.38",
 ]
 

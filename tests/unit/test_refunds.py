@@ -13,9 +13,7 @@ from supportpilot.domain.refunds import evaluate_refund
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
-HEADPHONES = OrderLine(
-    sku="NL-AUD-01", name="Headphones", quantity=1, unit_price=Decimal("64.00")
-)
+HEADPHONES = OrderLine(sku="NL-AUD-01", name="Headphones", quantity=1, unit_price=Decimal("64.00"))
 CABLE = OrderLine(sku="NL-CAB-02", name="Cable", quantity=2, unit_price=Decimal("12.00"))
 FINAL_SALE = OrderLine(
     sku="NL-SALE-03", name="Sale item", quantity=1, unit_price=Decimal("50.00"), final_sale=True

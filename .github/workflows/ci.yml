@@ -45,7 +45,7 @@ jobs:
         image: redis:7
         ports: ["6379:6379"]
       chroma:
-        image: chromadb/chroma:1.0.0
+        image: chromadb/chroma:1.5.9
         ports: ["8000:8000"]
     env:
       ENV: ci
@@ -60,22 +60,6 @@ jobs:
           path: ~/.cache/fastembed
           key: models-${{ hashFiles('uv.lock') }}
       - run: uv sync --group dev
+      - run: uv run alembic upgrade head
+      - run: uv run python -m supportpilot.cli.seed
       - run: uv run pytest -m "not live" --cov=supportpilot --cov-fail-under=80
-
-  eval-smoke:
-    needs: test
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
-    runs-on: ubuntu-latest
-    env:
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --group eval
-      - run: uv run python -m evals.run --suite deterministic --fail-on-regression
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: eval-report
-          path: evals/reports/

@@ -37,7 +37,7 @@ services:
       retries: 10
 
   chroma:
-    image: chromadb/chroma:1.0.0
+    image: chromadb/chroma:1.5.9
     ports:
       - "8001:8000"
     volumes:

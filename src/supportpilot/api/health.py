@@ -28,6 +28,16 @@ async def healthz() -> dict[str, str]:
 @router.get("/readyz")
 async def readyz(request: Request, settings: SettingsDep) -> JSONResponse:
     results = await check_dependencies(settings)
-    ok, detail = summarise(results)
-    body = {"status": "ok" if ok else "degraded", "dependencies": detail}
+    dependencies_ok, detail = summarise(results)
+    gateway = getattr(request.app.state, "gateway", None)
+    providers: dict[str, str] = await gateway.provider_status() if gateway is not None else {}
+    providers_ok = not providers or any(
+        state in {"closed", "half_open", "ok"} for state in providers.values()
+    )
+    ok = dependencies_ok and providers_ok
+    body = {
+        "status": "ok" if ok else "degraded",
+        "dependencies": detail,
+        "providers": providers,
+    }
     return JSONResponse(status_code=200 if ok else 503, content=body)

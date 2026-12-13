@@ -42,9 +42,7 @@ def refundable_orders(draw: st.DrawFn) -> RefundableOrder:
     total = sum((line.line_total for line in lines), start=Decimal("0.00"))
     delivered_days_ago = draw(st.integers(min_value=-5, max_value=90))
     delivered_at = (
-        datetime.now(UTC) - timedelta(days=delivered_days_ago)
-        if draw(st.booleans())
-        else None
+        datetime.now(UTC) - timedelta(days=delivered_days_ago) if draw(st.booleans()) else None
     )
     return RefundableOrder(
         order_number="NL-99999",

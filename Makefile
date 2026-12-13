@@ -1,4 +1,4 @@
-.PHONY: help dev-setup dev test lint format migrate seed ingest reindex worker eval-smoke
+.PHONY: help dev-setup dev test test-all lint format migrate seed ingest reindex worker eval-smoke
 
 help:
 	@echo "make dev-setup  install deps, start stores, migrate"
@@ -14,7 +14,6 @@ dev-setup:
 	docker compose up -d
 	uv run alembic upgrade head
 	uv run python -m supportpilot.cli.seed
-	uv run python -m supportpilot.cli.ingest
 
 dev:
 	uv run uvicorn supportpilot.api.main:app --reload --port 8000
@@ -24,6 +23,9 @@ worker:
 
 test:
 	uv run pytest -m "not live and not integration"
+
+test-all:
+	uv run pytest
 
 lint:
 	uv run ruff check .

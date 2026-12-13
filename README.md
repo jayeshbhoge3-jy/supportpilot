@@ -10,7 +10,8 @@ vectors + reranking) with citations; guardrails, traces and an evaluation gate r
 ## Status
 
 Built phase by phase from `SupportPilot PRD, Architecture and Build Guide v1.0`.
-Current phase: **Phase 0 — foundations** (skeleton, settings, health, CI, stores).
+Current phase: **Phase 2 — LLM gateway and FakeLLM** (provider chains, retries,
+circuit breaker, Redis quotas, tool-call repair, offline scripted model).
 
 ## Stack
 
@@ -53,14 +54,31 @@ The API starts in `LLM_MODE=fake`, so no provider keys are needed for developmen
 tests. Check:
 
 - `GET /healthz` — process is up
-- `GET /readyz` — PostgreSQL, Redis and ChromaDB reachable
+- `GET /readyz` — PostgreSQL, Redis, ChromaDB and provider circuit state
 - `GET /docs` — OpenAPI UI
+
+## LLM gateway
+
+`LLM_MODE=fake` uses `FakeLLM`: scripted turns, recorded calls, streaming, no network.
+`LLM_MODE=live` builds a provider chain per tier from `TIER_*_CHAIN` and calls the
+OpenAI-compatible endpoints:
+
+- retries on 429, 5xx, timeout and connection errors with jittered backoff
+- circuit breaker: 3 failures in 60 s opens for 60 s, then one half-open probe
+- sliding-window quotas per provider in Redis (requests/minute and requests/day)
+- one repair pass for malformed tool-call JSON, then a typed failure
+- normalized `LLMResult` with tokens, latency, provider/model and shadow cost
+
+Run one live smoke call per configured provider with `pytest -m live` after setting a
+free-tier key. The live suite is skipped by default.
 
 ## Tests
 
 ```bash
-uv run pytest                      # deterministic suite
+uv run pytest                      # everything, including integration if stores are up
+uv run pytest -m "not live and not integration"   # fast deterministic suite
 uv run pytest -m integration       # needs docker compose up
+uv run pytest -m live              # needs provider keys
 uv run ruff check . && uv run mypy src && uv run lint-imports
 ```
 
@@ -83,7 +101,8 @@ docs/          ADRs, runbook, free-tier snapshot
 
 ## Documentation
 
-- `docs/free-tier-snapshot.md` — free-tier limits to verify before each launch
+- `docs/free-tier-snapshot.md` — free-tier limits and model allow-list
+- `docs/spikes.md` — environment findings and dates
 - `docs/ADRs/` — architecture decision records
 - PRD: `SupportPilot PRD, Architecture and Build Guide v1.0` (kept outside the repo)
 

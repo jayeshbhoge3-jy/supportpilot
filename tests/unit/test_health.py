@@ -39,3 +39,19 @@ def test_unknown_route_returns_problem_json() -> None:
     body = response.json()
     assert body["status"] == 404
     assert body["request_id"]
+
+
+def test_readyz_reports_provider_state(monkeypatch: object) -> None:
+    async def all_ok(settings: Settings) -> dict[str, str]:
+        return {"postgres": "ok", "redis": "ok", "chroma": "ok"}
+
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "supportpilot.api.health.check_dependencies", all_ok
+    )
+    app = create_app(Settings(env="ci"))
+    with TestClient(app) as client:
+        response = client.get("/readyz")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["providers"] == {"fake": "ok"}

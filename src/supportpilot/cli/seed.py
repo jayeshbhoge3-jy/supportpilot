@@ -262,9 +262,7 @@ async def seed(force: bool = False) -> None:
     factory = create_session_factory(engine)
     try:
         async with factory() as session, session.begin():
-            existing = (
-                await session.execute(select(Customer).limit(1))
-            ).scalar_one_or_none()
+            existing = (await session.execute(select(Customer).limit(1))).scalar_one_or_none()
             if existing is not None and not force:
                 print("Seed skipped: customers already exist (use --force to reseed)")
                 return

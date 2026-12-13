@@ -194,9 +194,7 @@ class Ticket(UUIDPrimaryKey, Base):
         CheckConstraint(
             "status IN ('open','in_progress','resolved','closed')", name="tickets_status"
         ),
-        CheckConstraint(
-            "priority IN ('low','normal','high','urgent')", name="tickets_priority"
-        ),
+        CheckConstraint("priority IN ('low','normal','high','urgent')", name="tickets_priority"),
         Index("tickets_customer_idx", "customer_id", text("created_at DESC")),
     )
 

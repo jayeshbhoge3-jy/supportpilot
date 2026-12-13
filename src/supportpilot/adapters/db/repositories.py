@@ -60,9 +60,7 @@ class CustomersRepo:
 
     async def list_personas(self) -> list[Customer]:
         stmt = (
-            select(Customer)
-            .where(Customer.persona_key.is_not(None))
-            .order_by(Customer.persona_key)
+            select(Customer).where(Customer.persona_key.is_not(None)).order_by(Customer.persona_key)
         )
         return list((await self.session.execute(stmt)).scalars())
 
@@ -71,9 +69,7 @@ class OrdersRepo:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_for_customer(
-        self, customer_id: uuid.UUID, order_number: str
-    ) -> Order | None:
+    async def get_for_customer(self, customer_id: uuid.UUID, order_number: str) -> Order | None:
         """Ownership is part of the query, never a second check-then-fetch step."""
         stmt = (
             select(Order)
@@ -109,9 +105,7 @@ class OrdersRepo:
         )
         return Decimal((await self.session.execute(stmt)).scalar_one())
 
-    async def refunded_last_24h(
-        self, customer_id: uuid.UUID, now: datetime
-    ) -> Decimal:
+    async def refunded_last_24h(self, customer_id: uuid.UUID, now: datetime) -> Decimal:
         stmt = select(func.coalesce(func.sum(Refund.amount), 0)).where(
             Refund.customer_id == customer_id,
             Refund.status.in_(ACTIVE_REFUND_STATUSES),
@@ -205,9 +199,7 @@ class TicketsRepo:
         stmt = select(Ticket).where(Ticket.idempotency_key == idempotency_key)
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
-    async def get_for_customer(
-        self, customer_id: uuid.UUID, ticket_number: str
-    ) -> Ticket | None:
+    async def get_for_customer(self, customer_id: uuid.UUID, ticket_number: str) -> Ticket | None:
         stmt = select(Ticket).where(
             Ticket.ticket_number == ticket_number, Ticket.customer_id == customer_id
         )
