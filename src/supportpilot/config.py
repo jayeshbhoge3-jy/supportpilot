@@ -1,0 +1,143 @@
+"""Application settings.
+
+Every setting has a safe default except secrets. Production guards refuse to start
+with placeholder secrets (PRD 13.4, 14.4, Appendix C).
+"""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(PROJECT_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- environment -----------------------------------------------------
+    env: Literal["dev", "ci", "prod"] = "dev"
+    demo_mode: bool = True
+    llm_mode: Literal["live", "fake"] = "fake"
+    log_level: str = "INFO"
+
+    # --- data stores -----------------------------------------------------
+    database_url: str = "postgresql+asyncpg://supportpilot:supportpilot@localhost:5433/supportpilot"
+    redis_url: str = "redis://localhost:6380/0"
+    chroma_url: str = "http://localhost:8001"
+
+    # --- auth ------------------------------------------------------------
+    jwt_secret: SecretStr = SecretStr("dev-only-change-me")
+    admin_session_secret: SecretStr = SecretStr("dev-only-change-me")
+    jwt_ttl_minutes: int = 15
+    jwt_refresh_ttl_minutes: int = 120
+    admin_session_ttl_minutes: int = 480
+    cors_origins: list[str] = ["http://localhost:3000"]
+
+    # --- LLM providers ---------------------------------------------------
+    groq_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = None
+    tier_router_chain: str = "groq:llama-3.1-8b-instant,gemini:gemini-2.0-flash"
+    tier_agent_chain: str = (
+        "groq:llama-3.3-70b-versatile,gemini:gemini-2.0-flash,"
+        "openrouter:meta-llama/llama-3.3-70b-instruct:free"
+    )
+    tier_judge_chain: str = "gemini:gemini-2.0-flash"
+    provider_timeout_s: int = 20
+    provider_max_attempts: int = 2
+    circuit_failure_threshold: int = 3
+    circuit_window_s: int = 60
+    circuit_open_s: int = 60
+
+    # --- agent budgets and thresholds -----------------------------------
+    max_tool_iterations: int = 4
+    turn_token_budget: int = 12_000
+    turn_time_budget_s: int = 25
+    t_classify: float = 0.60
+    t_conf: float = 0.65
+    t_ground: float = 0.15
+    t_rrf_k: int = 60
+    dense_n: int = 20
+    bm25_n: int = 20
+    rerank_n: int = 20
+    final_k: int = 4
+    rerank_enabled: bool = True
+    embed_model: str = "BAAI/bge-small-en-v1.5"
+    rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+
+    # --- limits and abuse control ---------------------------------------
+    rate_limit_ip_per_min: int = 20
+    rate_limit_customer_per_min: int = 10
+    daily_token_budget: int = 200_000
+    retention_days: int = 14
+    max_message_chars: int = 2_000
+    max_upload_bytes: int = 2 * 1024 * 1024
+    cache_ttl_faq_s: int = 86_400
+
+    # --- observability ---------------------------------------------------
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+    trace_sample_rate: float = 1.0
+    sentry_dsn: str | None = None
+
+    # --- deployment ------------------------------------------------------
+    s3_backup_bucket: str | None = None
+    aws_region: str = "ap-south-1"
+    public_base_url: str | None = None
+
+    # --- parsing helpers -------------------------------------------------
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_cors(cls, value: object) -> object:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                return json.loads(raw)
+            return [part.strip() for part in raw.split(",") if part.strip()]
+        return value
+
+    def provider_key(self, provider: str) -> str | None:
+        key = {
+            "groq": self.groq_api_key,
+            "gemini": self.gemini_api_key,
+            "openrouter": self.openrouter_api_key,
+        }.get(provider)
+        return key.get_secret_value() if key else None
+
+    @property
+    def live_mode(self) -> bool:
+        return self.llm_mode == "live"
+
+    @model_validator(mode="after")
+    def _prod_guards(self) -> Settings:
+        if self.env == "prod":
+            if self.jwt_secret.get_secret_value() in {"", "dev-only-change-me"}:
+                raise ValueError("JWT_SECRET must be set in production")
+            if self.admin_session_secret.get_secret_value() in {"", "dev-only-change-me"}:
+                raise ValueError("ADMIN_SESSION_SECRET must be set in production")
+            if not self.cors_origins:
+                raise ValueError("CORS_ORIGINS is required in production")
+            if self.llm_mode == "live" and not any(
+                self.provider_key(p) for p in ("groq", "gemini", "openrouter")
+            ):
+                raise ValueError("live mode requires at least one provider API key")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

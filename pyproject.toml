@@ -1,0 +1,119 @@
+[project]
+name = "supportpilot"
+version = "0.1.0"
+description = "Production-style AI customer support agent: LangGraph, hybrid RAG, guardrails, evaluation gates"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.34",
+  "pydantic>=2.10",
+  "pydantic-settings>=2.7",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "asyncpg>=0.30",
+  "alembic>=1.14",
+  "structlog>=24.4",
+  "pyjwt>=2.10",
+  "argon2-cffi>=23.1",
+  "httpx>=0.28",
+  "openai>=1.60",
+  "redis>=5.2",
+  "arq>=0.26",
+  "sse-starlette>=2.2",
+  "python-multipart>=0.0.20",
+  "langgraph>=1.0",
+  "langgraph-checkpoint-postgres>=2.0",
+  "tenacity>=9.0",
+  "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+rag = [
+  "chromadb>=1.0",
+  "fastembed>=0.5",
+  "rank-bm25>=0.2.2",
+]
+guardrails = [
+  "presidio-analyzer>=2.2",
+  "presidio-anonymizer>=2.2",
+]
+
+[dependency-groups]
+eval = [
+  "ragas>=0.3",
+  "datasets>=3.0",
+  "pandas>=2.2",
+]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.25",
+  "pytest-cov>=6.0",
+  "hypothesis>=6.120",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "import-linter>=2.1",
+  "respx>=0.22",
+  "schemathesis>=3.38",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/supportpilot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
+markers = [
+  "live: requires real provider keys and network access",
+  "integration: requires PostgreSQL, Redis or ChromaDB containers",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "S", "RUF"]
+ignore = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+exclude = ["migrations"]
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = [
+  "supportpilot.domain",
+  "supportpilot.domain.*",
+  "supportpilot.ports",
+  "supportpilot.ports.*",
+  "supportpilot.app",
+  "supportpilot.app.*",
+]
+strict = true
+
+[tool.importlinter]
+root_package = "supportpilot"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layered architecture"
+type = "layers"
+layers = [
+  "supportpilot.api | supportpilot.worker | supportpilot.cli",
+  "supportpilot.adapters",
+  "supportpilot.app",
+  "supportpilot.ports",
+  "supportpilot.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domain has no framework imports"
+type = "forbidden"
+source_modules = ["supportpilot.domain"]
+forbidden_modules = ["fastapi", "sqlalchemy", "langgraph", "openai", "chromadb", "redis", "httpx"]
