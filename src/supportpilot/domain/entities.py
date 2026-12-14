@@ -32,6 +32,9 @@ class RefundableOrder:
     total_amount: Decimal
     currency: str = "USD"
     lines: tuple[OrderLine, ...] = field(default_factory=tuple)
+    placed_at: datetime | None = None
+    shipped_at: datetime | None = None
+    tracking_number: str | None = None
 
     def refundable_total(self, *, excluding_final_sale: bool = True) -> Decimal:
         """Sum of non-final-sale line totals, capped at the order total."""

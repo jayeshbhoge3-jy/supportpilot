@@ -34,49 +34,12 @@ from supportpilot.adapters.db.models import (
     ToolCall,
 )
 from supportpilot.adapters.db.session import create_engine, create_session_factory
+from supportpilot.app.personas import PERSONAS
 from supportpilot.config import get_settings
 from supportpilot.domain.policy import POLICY_RULES
 
 SEED = 42
 NOW = datetime.now(UTC)
-
-PERSONAS: list[dict[str, Any]] = [
-    {
-        "key": "maya",
-        "name": "Maya Chen",
-        "email": "maya@example.com",
-        "tier": "plus",
-        "blurb": "Recent delivered order, clean refund path",
-    },
-    {
-        "key": "daniel",
-        "name": "Daniel Okafor",
-        "email": "daniel@example.com",
-        "tier": "standard",
-        "blurb": "Delivered 12 days ago, refund eligible",
-    },
-    {
-        "key": "priya",
-        "name": "Priya Nair",
-        "email": "priya@example.com",
-        "tier": "standard",
-        "blurb": "Delivered 45 days ago, outside the refund window",
-    },
-    {
-        "key": "tom",
-        "name": "Tom Alvarez",
-        "email": "tom@example.com",
-        "tier": "plus",
-        "blurb": "High-value order that needs human approval",
-    },
-    {
-        "key": "lena",
-        "name": "Lena Fischer",
-        "email": "lena@example.com",
-        "tier": "standard",
-        "blurb": "Delayed shipment, unhappy customer",
-    },
-]
 
 HERO_ORDERS: list[dict[str, Any]] = [
     {

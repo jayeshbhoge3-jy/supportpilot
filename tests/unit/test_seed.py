@@ -5,10 +5,10 @@ from __future__ import annotations
 import random
 from datetime import timedelta
 
+from supportpilot.app.personas import PERSONAS
 from supportpilot.cli.seed import (
     CATALOG,
     HERO_ORDERS,
-    PERSONAS,
     _order_timestamps,
     _weighted_status,
 )

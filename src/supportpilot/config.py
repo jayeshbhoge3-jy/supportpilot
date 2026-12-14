@@ -37,8 +37,8 @@ class Settings(BaseSettings):
     chroma_url: str = "http://localhost:8001"
 
     # --- auth ------------------------------------------------------------
-    jwt_secret: SecretStr = SecretStr("dev-only-change-me")
-    admin_session_secret: SecretStr = SecretStr("dev-only-change-me")
+    jwt_secret: SecretStr = SecretStr("dev-only-change-me-not-for-production")
+    admin_session_secret: SecretStr = SecretStr("dev-only-change-me-not-for-production")
     jwt_ttl_minutes: int = 15
     jwt_refresh_ttl_minutes: int = 120
     admin_session_ttl_minutes: int = 480
@@ -127,9 +127,17 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _prod_guards(self) -> Settings:
         if self.env == "prod":
-            if self.jwt_secret.get_secret_value() in {"", "dev-only-change-me"}:
+            if self.jwt_secret.get_secret_value() in {
+                "",
+                "dev-only-change-me",
+                "dev-only-change-me-not-for-production",
+            }:
                 raise ValueError("JWT_SECRET must be set in production")
-            if self.admin_session_secret.get_secret_value() in {"", "dev-only-change-me"}:
+            if self.admin_session_secret.get_secret_value() in {
+                "",
+                "dev-only-change-me",
+                "dev-only-change-me-not-for-production",
+            }:
                 raise ValueError("ADMIN_SESSION_SECRET must be set in production")
             if not self.cors_origins:
                 raise ValueError("CORS_ORIGINS is required in production")

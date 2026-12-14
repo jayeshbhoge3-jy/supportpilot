@@ -1,8 +1,9 @@
-.PHONY: help dev-setup dev test test-all lint format migrate seed ingest reindex worker eval-smoke
+.PHONY: help dev-setup dev web test test-all lint format migrate seed ingest reindex worker eval-smoke
 
 help:
 	@echo "make dev-setup  install deps, start stores, migrate"
 	@echo "make dev        run the API with reload"
+	@echo "make web        run the Next.js demo chat on :3000"
 	@echo "make test       fast deterministic tests"
 	@echo "make lint       ruff + mypy + import-linter"
 	@echo "make migrate    alembic upgrade head"
@@ -17,6 +18,9 @@ dev-setup:
 
 dev:
 	uv run uvicorn supportpilot.api.main:app --reload --port 8000
+
+web:
+	cd web && npm run dev
 
 worker:
 	uv run arq supportpilot.worker.settings.WorkerSettings

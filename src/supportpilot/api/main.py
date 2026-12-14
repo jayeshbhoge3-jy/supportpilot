@@ -13,10 +13,18 @@ from redis.asyncio import Redis
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from supportpilot import __version__
+from supportpilot.adapters.db.chat_store import DbChatStore, DbRunObserver
+from supportpilot.adapters.db.session import create_engine, create_session_factory
+from supportpilot.adapters.db.tool_context import build_tool_context_factory
 from supportpilot.adapters.llm.factory import build_llm
 from supportpilot.api.errors import Problem, problem_response
 from supportpilot.api.health import router as health_router
 from supportpilot.api.middleware import RequestIDMiddleware
+from supportpilot.api.routers.auth import router as auth_router
+from supportpilot.api.routers.conversations import router as conversations_router
+from supportpilot.app.agent import GraphDeps, build_graph
+from supportpilot.app.services.chat_service import ChatService
+from supportpilot.app.tools import build_registry
 from supportpilot.config import Settings, get_settings
 from supportpilot.logging import configure_logging, get_logger
 
@@ -29,13 +37,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = create_engine(settings)
+        session_factory = create_session_factory(engine)
+        store = DbChatStore(session_factory)
+        observer = DbRunObserver(session_factory)
         redis: Redis | None = (
             Redis.from_url(settings.redis_url, decode_responses=True)
             if settings.llm_mode == "live"
             else None
         )
         gateway = build_llm(settings, redis)
+        tools = build_registry()
+        graph = build_graph(
+            GraphDeps(
+                settings=settings,
+                llm=gateway,
+                tools=tools,
+                observer=observer,
+                tool_context_factory=build_tool_context_factory(session_factory, observer),
+            )
+        )
         app.state.gateway = gateway
+        app.state.chat_store = store
+        app.state.chat_service = ChatService(settings, graph, store)
         log.info(
             "app_started",
             env=settings.env,
@@ -48,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await gateway.aclose()
             if redis is not None:
                 await redis.aclose()
+            await engine.dispose()
             log.info("app_stopped")
 
     app = FastAPI(
@@ -94,7 +119,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             Problem(exc.status_code, str(exc.detail), type_slug="http-error"),
         )
 
+    @app.exception_handler(Exception)
+    async def _unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled_error", path=request.url.path)
+        return problem_response(
+            request,
+            Problem(
+                500,
+                "Internal server error",
+                type_slug="internal-error",
+                detail="The request could not be completed.",
+            ),
+        )
+
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(conversations_router)
     return app
 
 

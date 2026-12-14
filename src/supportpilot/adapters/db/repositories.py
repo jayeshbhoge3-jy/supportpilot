@@ -30,6 +30,9 @@ def to_domain_order(order: Order) -> RefundableOrder:
         delivered_at=order.delivered_at,
         total_amount=order.total_amount,
         currency=order.currency,
+        placed_at=order.placed_at,
+        shipped_at=order.shipped_at,
+        tracking_number=order.tracking_number,
         lines=tuple(
             OrderLine(
                 sku=item.sku,
@@ -98,6 +101,17 @@ class OrdersRepo:
             .limit(limit)
         )
         return list((await self.session.execute(stmt)).scalars())
+
+    async def get_view_for_customer(
+        self, customer_id: uuid.UUID, order_number: str
+    ) -> RefundableOrder | None:
+        order = await self.get_for_customer(customer_id, order_number)
+        return to_domain_order(order) if order is not None else None
+
+    async def list_recent_views(
+        self, customer_id: uuid.UUID, limit: int = 5
+    ) -> list[RefundableOrder]:
+        return [to_domain_order(order) for order in await self.list_recent(customer_id, limit)]
 
     async def refunded_total(self, order_id: uuid.UUID) -> Decimal:
         stmt = select(func.coalesce(func.sum(Refund.amount), 0)).where(

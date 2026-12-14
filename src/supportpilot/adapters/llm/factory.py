@@ -5,7 +5,7 @@ from __future__ import annotations
 from redis.asyncio import Redis
 
 from supportpilot.adapters.llm.circuit import RedisCircuitBreaker
-from supportpilot.adapters.llm.fake import FakeLLM
+from supportpilot.adapters.llm.demo import DemoLLM
 from supportpilot.adapters.llm.gateway import Gateway
 from supportpilot.adapters.llm.providers import build_chains
 from supportpilot.adapters.llm.quota import RedisQuota
@@ -15,7 +15,7 @@ from supportpilot.ports.llm import LLMGateway
 
 def build_llm(settings: Settings, redis: Redis | None = None) -> LLMGateway:
     if settings.llm_mode == "fake":
-        return FakeLLM()
+        return DemoLLM()
     if redis is None:
         raise ValueError("live LLM mode requires a Redis client for circuits and quotas")
     chains = build_chains(settings)

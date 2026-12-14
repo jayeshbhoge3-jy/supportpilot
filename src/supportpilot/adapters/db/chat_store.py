@@ -1,0 +1,352 @@
+"""Database-backed chat store and trace observer."""
+
+from __future__ import annotations
+
+import base64
+import json
+import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from supportpilot.adapters.db.models import (
+    AgentRun,
+    AgentStep,
+    Conversation,
+    Escalation,
+    Message,
+    ToolCall,
+)
+from supportpilot.adapters.db.repositories import ConversationsRepo, CustomersRepo
+from supportpilot.domain.chat import (
+    ConversationClosedError,
+    ConversationView,
+    CustomerSummary,
+    EscalationView,
+    MessageView,
+    RunOutcome,
+    TurnStart,
+)
+from supportpilot.logging import get_logger
+
+log = get_logger(__name__)
+
+
+def _customer_summary(customer: Any) -> CustomerSummary:
+    return CustomerSummary(
+        id=customer.id,
+        display_name=customer.display_name,
+        tier=customer.tier,
+        persona_key=customer.persona_key,
+    )
+
+
+def _message_view(message: Message) -> MessageView:
+    return MessageView(
+        id=message.id,
+        role=message.role,
+        content=message.content_masked,
+        citations=tuple(message.citations or ()),
+        run_id=message.run_id,
+        created_at=message.created_at,
+    )
+
+
+def _encode_cursor(updated_at: datetime, conversation_id: uuid.UUID) -> str:
+    payload = json.dumps(
+        {"updated_at": updated_at.isoformat(), "id": str(conversation_id)},
+        separators=(",", ":"),
+    )
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+    payload = json.loads(raw)
+    return datetime.fromisoformat(str(payload["updated_at"])), uuid.UUID(str(payload["id"]))
+
+
+class DbChatStore:
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = session_factory
+
+    async def get_customer(self, customer_id: uuid.UUID) -> CustomerSummary | None:
+        async with self._factory() as session:
+            customer = await CustomersRepo(session).get(customer_id)
+            return _customer_summary(customer) if customer is not None else None
+
+    async def get_persona(self, persona_key: str) -> CustomerSummary | None:
+        async with self._factory() as session:
+            customer = await CustomersRepo(session).get_by_persona(persona_key)
+            return _customer_summary(customer) if customer is not None else None
+
+    async def list_personas(self) -> list[CustomerSummary]:
+        async with self._factory() as session:
+            customers = await CustomersRepo(session).list_personas()
+            return [_customer_summary(customer) for customer in customers]
+
+    async def create_conversation(self, customer_id: uuid.UUID) -> ConversationView:
+        async with self._factory() as session, session.begin():
+            conversation = await ConversationsRepo(session).create(customer_id)
+            await session.flush()
+            return ConversationView(
+                id=conversation.id,
+                status=conversation.status,
+                summary=conversation.summary,
+                created_at=conversation.created_at,
+                updated_at=conversation.updated_at,
+            )
+
+    async def list_conversations(
+        self,
+        customer_id: uuid.UUID,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> tuple[list[ConversationView], str | None]:
+        limit = max(1, min(limit, 100))
+        async with self._factory() as session:
+            stmt = select(Conversation).where(Conversation.customer_id == customer_id)
+            if cursor:
+                try:
+                    updated_at, conversation_id = _decode_cursor(cursor)
+                except (ValueError, KeyError, json.JSONDecodeError):
+                    updated_at, conversation_id = datetime.now(UTC), uuid.UUID(int=0)
+                stmt = stmt.where(
+                    (Conversation.updated_at < updated_at)
+                    | (
+                        (Conversation.updated_at == updated_at)
+                        & (Conversation.id < conversation_id)
+                    )
+                )
+            stmt = stmt.order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            rows = list((await session.execute(stmt.limit(limit + 1))).scalars())
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            next_cursor = (
+                _encode_cursor(rows[-1].updated_at, rows[-1].id) if has_more and rows else None
+            )
+            return (
+                [
+                    ConversationView(
+                        id=row.id,
+                        status=row.status,
+                        summary=row.summary,
+                        created_at=row.created_at,
+                        updated_at=row.updated_at,
+                    )
+                    for row in rows
+                ],
+                next_cursor,
+            )
+
+    async def get_conversation(
+        self, customer_id: uuid.UUID, conversation_id: uuid.UUID
+    ) -> ConversationView | None:
+        async with self._factory() as session:
+            repo = ConversationsRepo(session)
+            conversation = await repo.get_owned(conversation_id, customer_id)
+            if conversation is None:
+                return None
+            messages = await repo.list_messages(conversation_id)
+            return ConversationView(
+                id=conversation.id,
+                status=conversation.status,
+                summary=conversation.summary,
+                created_at=conversation.created_at,
+                updated_at=conversation.updated_at,
+                messages=tuple(_message_view(message) for message in messages),
+            )
+
+    async def start_turn(
+        self,
+        customer_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        masked_text: str,
+        *,
+        config_hash: str,
+    ) -> TurnStart | None:
+        async with self._factory() as session, session.begin():
+            stmt = (
+                select(Conversation)
+                .where(
+                    Conversation.id == conversation_id,
+                    Conversation.customer_id == customer_id,
+                )
+                .with_for_update()
+            )
+            conversation = (await session.execute(stmt)).scalar_one_or_none()
+            if conversation is None:
+                return None
+            if conversation.status == "closed":
+                raise ConversationClosedError("conversation is closed")
+
+            history_stmt = (
+                select(Message)
+                .where(Message.conversation_id == conversation_id)
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(8)
+            )
+            history = list((await session.execute(history_stmt)).scalars())
+            history.reverse()
+
+            user_message = Message(
+                conversation_id=conversation_id,
+                role="user",
+                content_masked=masked_text,
+                citations=[],
+            )
+            session.add(user_message)
+            run = AgentRun(
+                conversation_id=conversation_id,
+                status="running",
+                config_hash=config_hash,
+            )
+            session.add(run)
+            conversation.updated_at = datetime.now(UTC)
+            await session.flush()
+            return TurnStart(
+                run_id=run.id,
+                user_message_id=user_message.id,
+                history=tuple(_message_view(message) for message in history),
+                started_at=run.started_at,
+            )
+
+    async def finish_run(
+        self,
+        run_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        outcome: RunOutcome,
+    ) -> EscalationView | None:
+        async with self._factory() as session, session.begin():
+            run = await session.get(AgentRun, run_id, with_for_update=True)
+            conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+            now = datetime.now(UTC)
+            if run is None or conversation is None:
+                log.warning("finish_run_missing", run_id=str(run_id))
+                return None
+
+            if outcome.assistant_text:
+                session.add(
+                    Message(
+                        conversation_id=conversation_id,
+                        role="assistant",
+                        content_masked=outcome.assistant_text,
+                        citations=[],
+                        run_id=run_id,
+                    )
+                )
+
+            run.status = outcome.status
+            run.intent = outcome.intent
+            run.confidence = (
+                Decimal(str(round(outcome.confidence, 3)))
+                if outcome.confidence is not None
+                else None
+            )
+            run.sentiment = outcome.sentiment
+            run.escalated = outcome.escalated
+            run.prompt_tokens = outcome.prompt_tokens
+            run.completion_tokens = outcome.completion_tokens
+            run.cost_usd_shadow = outcome.cost_usd_shadow
+            run.ttft_ms = outcome.ttft_ms
+            run.latency_ms = outcome.latency_ms
+            run.tier_models = outcome.tier_models
+            run.ended_at = now
+            conversation.updated_at = now
+
+            escalation_view: EscalationView | None = None
+            if outcome.escalation is not None:
+                escalation = Escalation(
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    reason_code=outcome.escalation.reason_code,
+                    summary=outcome.escalation.summary,
+                    status="open",
+                )
+                session.add(escalation)
+                conversation.status = "escalated"
+                await session.flush()
+                escalation_view = EscalationView(
+                    id=escalation.id,
+                    reason_code=escalation.reason_code,
+                    status=escalation.status,
+                    created_at=escalation.created_at or now,
+                )
+
+            return escalation_view
+
+    async def fail_run(self, run_id: uuid.UUID, *, error_code: str, latency_ms: int) -> None:
+        async with self._factory() as session, session.begin():
+            run = await session.get(AgentRun, run_id)
+            if run is None:
+                return
+            run.status = "failed"
+            run.error_code = error_code
+            run.latency_ms = latency_ms
+            run.ended_at = datetime.now(UTC)
+
+
+class DbRunObserver:
+    """Persist steps and tool calls. Observability must never break a reply."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = session_factory
+
+    async def record_step(
+        self,
+        run_id: uuid.UUID,
+        node: str,
+        duration_ms: int,
+        payload: dict[str, Any],
+    ) -> None:
+        try:
+            async with self._factory() as session, session.begin():
+                max_stmt = select(func.coalesce(func.max(AgentStep.ordinal), 0)).where(
+                    AgentStep.run_id == run_id
+                )
+                current = int((await session.execute(max_stmt)).scalar_one())
+                session.add(
+                    AgentStep(
+                        run_id=run_id,
+                        ordinal=current + 1,
+                        node=node,
+                        started_at=datetime.now(UTC),
+                        duration_ms=duration_ms,
+                        payload=payload,
+                    )
+                )
+        except Exception:
+            log.exception("trace_step_failed", run_id=str(run_id), node=node)
+
+    async def record_tool_call(
+        self,
+        run_id: uuid.UUID,
+        tool_name: str,
+        args_masked: dict[str, Any],
+        result_masked: dict[str, Any] | None,
+        outcome: str,
+        deny_reason: str | None,
+        duration_ms: int,
+    ) -> None:
+        try:
+            async with self._factory() as session, session.begin():
+                session.add(
+                    ToolCall(
+                        run_id=run_id,
+                        tool_name=tool_name,
+                        args_masked=args_masked,
+                        result_masked=result_masked,
+                        outcome=outcome,
+                        deny_reason=deny_reason,
+                        duration_ms=duration_ms,
+                    )
+                )
+        except Exception:
+            log.exception("trace_tool_call_failed", run_id=str(run_id), tool=tool_name)
+
+
+__all__ = ["DbChatStore", "DbRunObserver"]
