@@ -6,6 +6,7 @@ I/O and no model dependency, so property tests can generate thousands of cases.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -37,6 +38,29 @@ class Verdict:
     max_amount: Decimal = Decimal("0.00")
     needs_human: bool = False
     initial_status: RefundStatus | None = None
+
+
+@dataclass(frozen=True)
+class RefundRecord:
+    """A persisted refund, shaped for tools and traces (no ORM types)."""
+
+    id: uuid.UUID
+    order_number: str
+    amount: Decimal
+    status: str
+
+
+@dataclass(frozen=True)
+class TicketRecord:
+    """A persisted ticket, shaped for tools and traces."""
+
+    id: uuid.UUID
+    ticket_number: str
+    category: str
+    subject: str
+    priority: str
+    status: str
+    updated_at: datetime
 
 
 def evaluate_refund(

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from decimal import Decimal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -56,8 +57,18 @@ class ConversationListItem(BaseModel):
     updated_at: datetime
 
 
+class ConfirmationOut(BaseModel):
+    id: uuid.UUID
+    kind: str
+    title: str
+    order_number: str | None
+    amount: Decimal | None
+    expires_at: datetime
+
+
 class ConversationOut(ConversationListItem):
     messages: list[MessageOut]
+    pending_confirmation: ConfirmationOut | None = None
 
 
 class ConversationListOut(BaseModel):
@@ -67,3 +78,8 @@ class ConversationListOut(BaseModel):
 
 class SendMessageRequest(StrictModel):
     text: str = Field(min_length=1, max_length=2_000)
+
+
+class ConfirmRequest(StrictModel):
+    confirmation_id: uuid.UUID
+    decision: Literal["approve", "decline"]

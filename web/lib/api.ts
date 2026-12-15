@@ -39,7 +39,22 @@ export interface SseEvent {
     message?: string;
     code?: string;
     retryable?: boolean;
+    confirmation_id?: string;
+    kind?: string;
+    title?: string;
+    order_number?: string;
+    amount?: string;
+    expires_at?: string;
   };
+}
+
+export interface PendingConfirmation {
+  confirmation_id: string;
+  kind: string;
+  title: string;
+  order_number?: string;
+  amount?: string;
+  expires_at: string;
 }
 
 export class ApiError extends Error {
@@ -110,6 +125,37 @@ export async function streamMessage(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ text }),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    throw new ApiError(await problemMessage(response), response.status);
+  }
+  return readSse(response);
+}
+
+export async function confirmWrite(
+  token: string,
+  conversationId: string,
+  confirmationId: string,
+  decision: "approve" | "decline",
+  idempotencyKey: string,
+  signal?: AbortSignal,
+): Promise<AsyncGenerator<SseEvent>> {
+  const response = await fetch(
+    `${API_URL}/v1/conversations/${conversationId}/confirm`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "text/event-stream",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+        decision,
+      }),
       signal,
     },
   );

@@ -3,18 +3,25 @@
 The service owns transaction boundaries around a run but not inside graph nodes. Node
 steps and tool calls are written immediately by the observer; the final state is written
 once the stream finishes, so a completed answer always has a completed run row.
+
+When the graph stops at a confirmation interrupt the first stream is closed without
+finishing the run. `/confirm` resumes the same checkpoint (thread id = run id), and the
+resumed stream finishes the run exactly once.
 """
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
 
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command
 
 from supportpilot.app.agent.events import as_sse
 from supportpilot.app.agent.nodes import ESCALATION_MESSAGES
@@ -30,6 +37,7 @@ from supportpilot.domain.chat import (
 )
 from supportpilot.logging import get_logger
 from supportpilot.ports.chat import ChatStore
+from supportpilot.ports.confirmations import ConfirmationsStore
 
 log = get_logger(__name__)
 
@@ -52,6 +60,25 @@ class StartedTurn:
     run_id: uuid.UUID
     started_at: Any
     state: AgentState
+
+
+@dataclass(frozen=True)
+class ConfirmationTurn:
+    customer_id: uuid.UUID
+    conversation_id: uuid.UUID
+    run_id: uuid.UUID
+    confirmation_id: uuid.UUID
+    decision: str
+    idempotency_key: str
+
+
+@dataclass(frozen=True)
+class PreparedConfirmation:
+    """Result of the idempotent decision transaction, before any graph resume."""
+
+    outcome: str
+    turn: ConfirmationTurn | None = None
+    events: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _history_for_model(history: tuple[MessageView, ...]) -> list[dict[str, str]]:
@@ -86,16 +113,64 @@ def _summary(state: AgentState, reason: str, run_id: uuid.UUID) -> str:
     )
 
 
+def _run_outcome(
+    final_state: AgentState,
+    run_id: uuid.UUID,
+    *,
+    ttft_ms: int | None,
+    latency_ms: int,
+) -> RunOutcome:
+    reason = final_state.get("escalation_reason")
+    refused = bool(final_state.get("refused"))
+    if refused:
+        status = "blocked"
+    elif reason:
+        status = "escalated"
+    else:
+        status = "completed"
+    confidence_value = final_state.get("confidence")
+    confidence = float(confidence_value) if confidence_value is not None else None
+    escalation = (
+        EscalationRequest(
+            reason_code=reason if reason in VALID_REASONS else "low_confidence",
+            summary=_summary(final_state, reason or "low_confidence", run_id),
+        )
+        if reason and not refused
+        else None
+    )
+    return RunOutcome(
+        status=status,
+        intent=final_state.get("intent") or None,
+        confidence=confidence,
+        sentiment=final_state.get("sentiment") or None,
+        escalated=escalation is not None,
+        prompt_tokens=int(final_state.get("prompt_tokens", 0)),
+        completion_tokens=int(final_state.get("completion_tokens", 0)),
+        cost_usd_shadow=Decimal(str(final_state.get("cost_usd_shadow", "0"))),
+        ttft_ms=ttft_ms,
+        latency_ms=latency_ms,
+        tier_models=dict(final_state.get("tier_models") or {}),
+        assistant_text=str(final_state.get("draft", "")),
+        escalation=escalation,
+    )
+
+
 class ChatService:
     def __init__(
         self,
         settings: Settings,
         graph: CompiledStateGraph[AgentState, None, AgentState, AgentState],
         store: ChatStore,
+        confirmations: ConfirmationsStore,
     ) -> None:
         self._settings = settings
         self._graph = graph
         self._store = store
+        self._confirmations = confirmations
+
+    @staticmethod
+    def _config(run_id: uuid.UUID) -> dict[str, Any]:
+        return {"configurable": {"thread_id": str(run_id)}}
 
     async def start_turn(
         self,
@@ -119,6 +194,9 @@ class ChatService:
         if started is None:
             raise ConversationNotFound("conversation not found")
 
+        # A new message supersedes any card still waiting for a decision.
+        await self._confirmations.expire_pending(conversation_id, datetime.now(UTC))
+
         state: AgentState = {
             "customer_id": str(customer_id),
             "customer_tier": customer.tier,
@@ -139,8 +217,11 @@ class ChatService:
             "tool_loop": False,
             "draft": "",
             "citations": [],
+            "pending_write": None,
+            "confirmation": None,
             "escalation_reason": None,
             "refused": False,
+            "turn_started_at": time.monotonic(),
             "tier_models": {},
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -164,14 +245,19 @@ class ChatService:
         started = time.perf_counter()
         ttft_ms: int | None = None
         final_state = cast(AgentState, dict(turn.state))
+        awaiting_confirmation = False
         yield as_sse({"event": "run_started", "data": {"run_id": str(turn.run_id)}})
 
         try:
-            async for mode, chunk in self._graph.astream(
-                turn.state, stream_mode=["custom", "values"]
+            async for mode, chunk in cast(Any, self._graph).astream(
+                turn.state,
+                config=self._config(turn.run_id),
+                stream_mode=["custom", "values"],
             ):
                 if mode == "custom":
                     event = cast(dict[str, Any], chunk)
+                    if event.get("event") == "confirm_required":
+                        awaiting_confirmation = True
                     if event.get("event") == "token" and ttft_ms is None:
                         ttft_ms = int((time.perf_counter() - started) * 1000)
                     yield as_sse(event)
@@ -185,40 +271,17 @@ class ChatService:
             return
 
         latency_ms = int((time.perf_counter() - started) * 1000)
-        reason = final_state.get("escalation_reason")
-        refused = bool(final_state.get("refused"))
-        if refused:
-            status = "blocked"
-        elif reason:
-            status = "escalated"
-        else:
-            status = "completed"
-        confidence_value = final_state.get("confidence")
-        confidence = float(confidence_value) if confidence_value is not None else None
-        escalation = (
-            EscalationRequest(
-                reason_code=reason if reason in VALID_REASONS else "low_confidence",
-                summary=_summary(final_state, reason or "low_confidence", turn.run_id),
+        if awaiting_confirmation:
+            # The run stays open until /confirm resumes the checkpoint.
+            yield as_sse(
+                {
+                    "event": "done",
+                    "data": {"run_id": str(turn.run_id), "latency_ms": latency_ms},
+                }
             )
-            if reason and not refused
-            else None
-        )
-        outcome = RunOutcome(
-            status=status,
-            intent=final_state.get("intent") or None,
-            confidence=confidence,
-            sentiment=final_state.get("sentiment") or None,
-            escalated=escalation is not None,
-            prompt_tokens=int(final_state.get("prompt_tokens", 0)),
-            completion_tokens=int(final_state.get("completion_tokens", 0)),
-            cost_usd_shadow=Decimal(str(final_state.get("cost_usd_shadow", "0"))),
-            ttft_ms=ttft_ms,
-            latency_ms=latency_ms,
-            tier_models=dict(final_state.get("tier_models") or {}),
-            assistant_text=str(final_state.get("draft", "")),
-            escalation=escalation,
-        )
+            return
 
+        outcome = _run_outcome(final_state, turn.run_id, ttft_ms=ttft_ms, latency_ms=latency_ms)
         try:
             escalation_view = await self._store.finish_run(
                 turn.run_id, turn.conversation_id, outcome
@@ -250,6 +313,158 @@ class ChatService:
                 "data": {"run_id": str(turn.run_id), "latency_ms": latency_ms},
             }
         )
+
+    async def prepare_confirmation(
+        self,
+        *,
+        customer_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        confirmation_id: uuid.UUID,
+        decision: str,
+        idempotency_key: uuid.UUID,
+    ) -> PreparedConfirmation:
+        scoped_key = f"confirm:{customer_id}:{idempotency_key}"
+        request_hash = hashlib.sha256(
+            f"{conversation_id}:{confirmation_id}:{decision}".encode()
+        ).hexdigest()
+        result = await self._confirmations.decide(
+            customer_id=customer_id,
+            conversation_id=conversation_id,
+            confirmation_id=confirmation_id,
+            decision=decision,
+            idempotency_key=scoped_key,
+            request_hash=request_hash,
+            now=datetime.now(UTC),
+        )
+        if result.outcome == "ok" and result.confirmation is not None:
+            confirmation = result.confirmation
+            return PreparedConfirmation(
+                outcome="ok",
+                turn=ConfirmationTurn(
+                    customer_id=customer_id,
+                    conversation_id=conversation_id,
+                    run_id=confirmation.run_id,
+                    confirmation_id=confirmation.id,
+                    decision=decision,
+                    idempotency_key=scoped_key,
+                ),
+            )
+        return PreparedConfirmation(outcome=result.outcome, events=list(result.events))
+
+    async def stream_confirmation(self, turn: ConfirmationTurn) -> AsyncIterator[dict[str, str]]:
+        started = time.perf_counter()
+        ttft_ms: int | None = None
+        final_state: AgentState | None = None
+        raw_events: list[dict[str, Any]] = []
+        try:
+            async for mode, chunk in cast(Any, self._graph).astream(
+                Command(resume={"decision": turn.decision}),
+                config=self._config(turn.run_id),
+                stream_mode=["custom", "values"],
+            ):
+                if mode == "custom":
+                    event = cast(dict[str, Any], chunk)
+                    if event.get("event") == "token" and ttft_ms is None:
+                        ttft_ms = int((time.perf_counter() - started) * 1000)
+                    raw_events.append(event)
+                    yield as_sse(event)
+                elif mode == "values":
+                    final_state = cast(AgentState, chunk)
+        except Exception:
+            log.exception("confirmation_stream_failed", run_id=str(turn.run_id))
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            await self._safe_fail(turn.run_id, latency_ms)
+            raw_events.append(
+                {"event": "error", "data": {"code": "internal_error", "retryable": True}}
+            )
+            await self._finish_confirmation(
+                turn,
+                status="failed",
+                reason="internal_error",
+                consumed=False,
+                events=raw_events,
+            )
+            yield as_sse(raw_events[-1])
+            return
+
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        if final_state is None:
+            final_state = AgentState()
+        outcome = _run_outcome(final_state, turn.run_id, ttft_ms=ttft_ms, latency_ms=latency_ms)
+        escalation_view = None
+        try:
+            escalation_view = await self._store.finish_run(
+                turn.run_id, turn.conversation_id, outcome
+            )
+        except Exception:
+            log.exception("turn_finish_failed", run_id=str(turn.run_id))
+            await self._safe_fail(turn.run_id, latency_ms)
+            raw_events.append(
+                {"event": "error", "data": {"code": "persistence_error", "retryable": True}}
+            )
+            await self._finish_confirmation(
+                turn,
+                status="failed",
+                reason="persistence_error",
+                consumed=False,
+                events=raw_events,
+            )
+            yield as_sse(raw_events[-1])
+            return
+
+        await self._finish_confirmation(
+            turn,
+            status=outcome.status,
+            reason=outcome.escalation.reason_code if outcome.escalation else None,
+            consumed=turn.decision == "approve",
+            events=raw_events,
+        )
+
+        if escalation_view is not None:
+            event = {
+                "event": "handoff",
+                "data": {
+                    "escalation_id": str(escalation_view.id),
+                    "message": ESCALATION_MESSAGES.get(
+                        escalation_view.reason_code,
+                        ESCALATION_MESSAGES["low_confidence"],
+                    ),
+                },
+            }
+            raw_events.append(event)
+            yield as_sse(event)
+        done = {
+            "event": "done",
+            "data": {"run_id": str(turn.run_id), "latency_ms": latency_ms},
+        }
+        raw_events.append(done)
+        yield as_sse(done)
+        # Store after emitting done so an immediate replay sees a complete response.
+        await self._confirmations.store_events(turn.idempotency_key, raw_events, datetime.now(UTC))
+
+    async def _finish_confirmation(
+        self,
+        turn: ConfirmationTurn,
+        *,
+        status: str,
+        reason: str | None,
+        consumed: bool,
+        events: list[dict[str, Any]],
+    ) -> None:
+        try:
+            await self._confirmations.complete(
+                turn.confirmation_id,
+                result={
+                    "decision": turn.decision,
+                    "status": status,
+                    "reason": reason,
+                    "run_id": str(turn.run_id),
+                },
+                consumed=consumed,
+                now=datetime.now(UTC),
+            )
+        except Exception:
+            log.exception("confirmation_complete_failed", confirmation_id=str(turn.confirmation_id))
 
     async def _safe_fail(self, run_id: uuid.UUID, latency_ms: int) -> None:
         try:

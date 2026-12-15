@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://supportpilot:supportpilot@localhost:5433/supportpilot"
     redis_url: str = "redis://localhost:6380/0"
     chroma_url: str = "http://localhost:8001"
+    checkpointer: Literal["postgres", "memory"] = "postgres"
 
     # --- auth ------------------------------------------------------------
     jwt_secret: SecretStr = SecretStr("dev-only-change-me-not-for-production")

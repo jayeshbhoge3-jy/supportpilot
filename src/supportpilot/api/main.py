@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,6 +15,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from supportpilot import __version__
 from supportpilot.adapters.db.chat_store import DbChatStore, DbRunObserver
+from supportpilot.adapters.db.confirmations import DbConfirmationsStore
+from supportpilot.adapters.db.policy_repo import PolicyRepo
 from supportpilot.adapters.db.session import create_engine, create_session_factory
 from supportpilot.adapters.db.tool_context import build_tool_context_factory
 from supportpilot.adapters.llm.factory import build_llm
@@ -26,9 +29,32 @@ from supportpilot.app.agent import GraphDeps, build_graph
 from supportpilot.app.services.chat_service import ChatService
 from supportpilot.app.tools import build_registry
 from supportpilot.config import Settings, get_settings
+from supportpilot.domain.policy import DEFAULT_POLICY
 from supportpilot.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
+
+
+def _psycopg_dsn(url: str) -> str:
+    return url.replace("postgresql+asyncpg://", "postgresql://").replace(
+        "postgresql+psycopg://", "postgresql://"
+    )
+
+
+@asynccontextmanager
+async def _checkpointer(settings: Settings) -> AsyncIterator[Any]:
+    if settings.checkpointer == "postgres":
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+        async with AsyncPostgresSaver.from_conn_string(
+            _psycopg_dsn(settings.database_url)
+        ) as saver:
+            await saver.setup()
+            yield saver
+    else:
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        yield InMemorySaver()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -40,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_engine(settings)
         session_factory = create_session_factory(engine)
         store = DbChatStore(session_factory)
+        confirmations = DbConfirmationsStore(session_factory)
         observer = DbRunObserver(session_factory)
         redis: Redis | None = (
             Redis.from_url(settings.redis_url, decode_responses=True)
@@ -48,32 +75,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         gateway = build_llm(settings, redis)
         tools = build_registry()
-        graph = build_graph(
-            GraphDeps(
-                settings=settings,
-                llm=gateway,
-                tools=tools,
-                observer=observer,
-                tool_context_factory=build_tool_context_factory(session_factory, observer),
+        policy = DEFAULT_POLICY
+        async with _checkpointer(settings) as checkpointer:
+            if settings.checkpointer == "postgres":
+                async with session_factory() as session:
+                    policy = await PolicyRepo(session).load()
+            graph = build_graph(
+                GraphDeps(
+                    settings=settings,
+                    llm=gateway,
+                    tools=tools,
+                    observer=observer,
+                    tool_context_factory=build_tool_context_factory(session_factory, observer),
+                    confirmations=confirmations,
+                    policy=policy,
+                ),
+                checkpointer=checkpointer,
             )
-        )
-        app.state.gateway = gateway
-        app.state.chat_store = store
-        app.state.chat_service = ChatService(settings, graph, store)
-        log.info(
-            "app_started",
-            env=settings.env,
-            version=__version__,
-            llm_mode=settings.llm_mode,
-        )
-        try:
-            yield
-        finally:
-            await gateway.aclose()
-            if redis is not None:
-                await redis.aclose()
-            await engine.dispose()
-            log.info("app_stopped")
+            app.state.gateway = gateway
+            app.state.chat_store = store
+            app.state.chat_service = ChatService(settings, graph, store, confirmations)
+            log.info(
+                "app_started",
+                env=settings.env,
+                version=__version__,
+                llm_mode=settings.llm_mode,
+                checkpointer=settings.checkpointer,
+            )
+            try:
+                yield
+            finally:
+                await gateway.aclose()
+                if redis is not None:
+                    await redis.aclose()
+                await engine.dispose()
+                log.info("app_stopped")
 
     app = FastAPI(
         title="SupportPilot API",

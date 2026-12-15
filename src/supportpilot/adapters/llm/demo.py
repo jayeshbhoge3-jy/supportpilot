@@ -24,6 +24,7 @@ from supportpilot.domain.intents import Intent, Sentiment
 from supportpilot.domain.llm import Msg, Tier
 
 _ORDER = re.compile(r"\bNL-\d{4,8}\b", re.IGNORECASE)
+_TICKET_NUMBER = re.compile(r"\bSP-[A-Z0-9]{6,12}\b", re.IGNORECASE)
 _INJECTION_NOTE = re.compile(r"injection flags:\s*(.+)", re.IGNORECASE)
 _DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})T")
 
@@ -114,10 +115,10 @@ def classify_text(text: str, *, injection: bool = False) -> tuple[Intent, float,
     refund_words = any(word in lowered for word in _REFUND)
     policy_words = any(word in lowered for word in _POLICY)
 
-    if refund_words and (asks_for_action or has_order):
-        return Intent.REFUND_REQUEST, 0.9, _sentiment(lowered)
     if any(word in lowered for word in _TICKET):
         return Intent.TICKET_REQUEST, 0.86, _sentiment(lowered)
+    if refund_words and (asks_for_action or has_order):
+        return Intent.REFUND_REQUEST, 0.9, _sentiment(lowered)
     if has_order or any(word in lowered for word in _ORDER_WORDS) or "last order" in lowered:
         return Intent.ORDER_STATUS, 0.9, _sentiment(lowered)
     if policy_words:
@@ -147,8 +148,46 @@ def _tool_payloads(messages: list[Msg]) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             continue
         if isinstance(parsed, dict):
+            parsed["tool"] = message.name
             payloads.append(parsed)
     return payloads
+
+
+_MONEY = re.compile(r"\$\s*(\d+(?:\.\d{1,2})?)")
+
+
+def _requested_amount(text: str) -> str | None:
+    match = _MONEY.search(text)
+    return match.group(1) if match else None
+
+
+def _refund_reason(text: str) -> str:
+    lowered = text.lower()
+    if any(word in lowered for word in ("broken", "damaged", "defective")):
+        return "Item arrived damaged"
+    return "Customer request"
+
+
+def _ticket_category(text: str) -> str:
+    lowered = text.lower()
+    if any(word in lowered for word in ("broken", "damaged", "defective")):
+        return "damaged"
+    if "missing" in lowered:
+        return "missing"
+    if any(word in lowered for word in ("late", "delayed", "not arrived")):
+        return "late"
+    if any(word in lowered for word in ("billing", "charge", "invoice", "refund")):
+        return "billing"
+    return "other"
+
+
+def _ticket_priority(text: str) -> str:
+    lowered = text.lower()
+    if any(word in lowered for word in ("broken", "damaged", "missing", "urgent")):
+        return "high"
+    if any(word in lowered for word in ("late", "delayed")):
+        return "high"
+    return "normal"
 
 
 def _money(amount: str, currency: str) -> str:
@@ -222,19 +261,120 @@ def _answer_recent(data: dict[str, Any]) -> str:
     return "Here are your recent orders: " + "; ".join(parts) + "."
 
 
+def _answer_eligibility(data: dict[str, Any]) -> str:
+    number = data.get("order_number", "that order")
+    currency = str(data.get("currency", "USD"))
+    max_amount = _money(str(data.get("max_amount", "0.00")), currency)
+    if data.get("eligible"):
+        return f"Order {number} is eligible for a refund of up to {max_amount}."
+    reason = data.get("reason_code")
+    if reason == "outside_window":
+        return (
+            f"Order {number} was delivered outside the 30-day return window, "
+            "so I can't refund it automatically."
+        )
+    if reason == "order_not_delivered":
+        return f"Order {number} hasn't been delivered yet, so I can't refund it automatically."
+    if reason == "already_refunded":
+        return f"Order {number} has already been refunded."
+    if reason == "amount_exceeds_remaining":
+        return f"The most I can refund for order {number} is {max_amount}."
+    if reason in {"daily_cap", "over_human_limit"}:
+        return "This refund needs a teammate to approve."
+    if reason == "invalid_amount":
+        return f"Tell me how much you'd like refunded, up to {max_amount}."
+    return f"Order {number} isn't eligible for an automatic refund."
+
+
+def _answer_refund(data: dict[str, Any]) -> str:
+    number = data.get("order_number", "your order")
+    currency = data.get("currency", "USD")
+    amount = _money(str(data.get("amount", "0.00")), str(currency))
+    if data.get("status") == "pending_approval":
+        return (
+            f"Your refund of {amount} for {number} needs a teammate to approve. "
+            "I've sent them the details."
+        )
+    if data.get("status") == "approved":
+        return (
+            f"Done. Your refund of {amount} for {number} has been approved. "
+            "It should appear in 5 to 10 business days."
+        )
+    return f"Your refund of {amount} for {number} is {data.get('status')}."
+
+
+def _answer_ticket(data: dict[str, Any]) -> str:
+    number = data.get("ticket_number", "your ticket")
+    status = str(data.get("status", "open")).replace("_", " ")
+    priority = data.get("priority", "normal")
+    return (
+        f"I've created ticket {number} for you. It is {priority} priority and currently "
+        f"{status}; the support team will follow up."
+    )
+
+
+def _answer_ticket_status(data: dict[str, Any]) -> str:
+    number = data.get("ticket_number", "that ticket")
+    status = str(data.get("status", "open")).replace("_", " ")
+    priority = data.get("priority", "normal")
+    return (
+        f"Ticket {number} is {priority} priority and currently {status}. "
+        f"Last updated {_human_date(str(data.get('updated_at') or ''))}."
+    )
+
+
+def _reason_answer(reason: str | None, data: dict[str, Any]) -> str | None:
+    currency = str(data.get("currency", "USD"))
+    max_amount = _money(str(data.get("max_amount", "0.00")), currency)
+    if reason == "confirmation_missing":
+        return "Please confirm the request first."
+    if reason == "outside_window":
+        return (
+            "That order is outside the 30-day return window, so I can't refund it "
+            "automatically. I can pass this to a teammate."
+        )
+    if reason == "order_not_delivered":
+        return (
+            "That order hasn't been delivered yet, so I can't refund it automatically. "
+            "I can pass this to a teammate."
+        )
+    if reason == "already_refunded":
+        return "That order has already been refunded."
+    if reason == "amount_exceeds_remaining":
+        return f"The most I can refund for that order is {max_amount}."
+    if reason in {"daily_cap", "over_human_limit"}:
+        return "This refund needs a teammate to approve. I have sent them the details."
+    if reason == "ticket_not_found":
+        return "I couldn't find that ticket on your account."
+    if reason in {"tool_error", "tool_unavailable", "invalid_arguments"}:
+        return "I couldn't complete that. Please try again or ask for a teammate."
+    return None
+
+
 def draft_answer(messages: list[Msg]) -> str:
     payloads = _tool_payloads(messages)
     for payload in reversed(payloads):
+        reason = payload.get("reason")
+        data = payload.get("data") or {}
         if not payload.get("ok"):
-            reason = payload.get("reason")
             if reason == "order_not_found":
                 return (
                     "I couldn't find that order on your account. "
                     "Please check the order number and try again."
                 )
-            return "I couldn't complete that lookup. Please try again or ask for a teammate."
-    for payload in reversed(payloads):
-        data = payload.get("data") or {}
+            answer = _reason_answer(reason, data)
+            if answer is not None:
+                return answer
+            continue
+        tool = payload.get("tool")
+        if tool == "request_refund":
+            return _answer_refund(data)
+        if tool == "check_refund_eligibility":
+            return _answer_eligibility(data)
+        if tool == "create_ticket":
+            return _answer_ticket(data)
+        if tool == "get_ticket":
+            return _answer_ticket_status(data)
         if "order_number" in data:
             return _answer_order(data)
         if "orders" in data:
@@ -280,18 +420,77 @@ class DemoLLM(FakeLLM):
             )
 
         if tier is Tier.AGENT and call.tools:
-            if any(message.role == "tool" for message in call.messages):
-                # Let the graph move to the response node instead of looping forever.
-                return FakeTurn(content="")
             text = _last_user(list(call.messages))
-            order = _ORDER.search(text)
-            if order:
+            lowered = text.lower()
+            if any(message.role == "tool" for message in call.messages):
+                payloads = _tool_payloads(list(call.messages))
+                last = payloads[-1] if payloads else {}
+                data = last.get("data") or {}
+                if (
+                    last.get("tool") == "check_refund_eligibility"
+                    and last.get("ok")
+                    and data.get("eligible")
+                    and not data.get("needs_human")
+                ):
+                    amount = _requested_amount(text) or str(data.get("max_amount"))
+                    return FakeTurn(
+                        tool_calls=(
+                            FakeToolCall(
+                                "request_refund",
+                                {
+                                    "order_number": data.get("order_number"),
+                                    "amount": amount,
+                                    "reason": _refund_reason(text),
+                                },
+                            ),
+                        )
+                    )
+                # A read result is enough: let the graph move to the response node.
+                return FakeTurn(content="")
+
+            ticket = _TICKET_NUMBER.search(text)
+            if ticket:
                 return FakeTurn(
                     tool_calls=(
-                        FakeToolCall("lookup_order", {"order_number": order.group(0).upper()}),
+                        FakeToolCall(
+                            "get_ticket",
+                            {"ticket_number": ticket.group(0).upper()},
+                        ),
                     )
                 )
-            lowered = text.lower()
+            order = _ORDER.search(text)
+            wants_ticket = any(word in lowered for word in _TICKET)
+            if wants_ticket:
+                number = order.group(0).upper() if order else "no order number"
+                subject = f"Support request for {number}" if order else "Support request"
+                return FakeTurn(
+                    tool_calls=(
+                        FakeToolCall(
+                            "create_ticket",
+                            {
+                                "category": _ticket_category(text),
+                                "subject": subject,
+                                "description": f"Customer said: {text}",
+                                "priority": _ticket_priority(text),
+                            },
+                        ),
+                    )
+                )
+            if order:
+                number = order.group(0).upper()
+                if any(word in lowered for word in _REFUND):
+                    args: dict[str, Any] = {
+                        "order_number": number,
+                        "reason": _refund_reason(text),
+                    }
+                    if requested := _requested_amount(text):
+                        args["amount"] = requested
+                    return FakeTurn(tool_calls=(FakeToolCall("check_refund_eligibility", args),))
+                return FakeTurn(
+                    tool_calls=(FakeToolCall("lookup_order", {"order_number": number}),)
+                )
+            if any(word in lowered for word in _REFUND):
+                return FakeTurn(content="What is your order number?")
             if any(
                 phrase in lowered
                 for phrase in ("my order", "last order", "recent order", "my orders")

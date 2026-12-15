@@ -38,6 +38,8 @@ REFUND_STATUSES = ("pending_approval", "approved", "rejected", "processed")
 RUN_STATUSES = ("running", "completed", "escalated", "failed", "blocked")
 TOOL_OUTCOMES = ("ok", "denied", "error")
 ESCALATION_STATUSES = ("open", "claimed", "resolved")
+CONFIRMATION_STATUSES = ("pending", "approved", "declined", "expired", "consumed")
+CONFIRMATION_KINDS = ("refund", "ticket")
 ESCALATION_REASONS = (
     "explicit_request",
     "low_confidence",
@@ -153,6 +155,9 @@ class Refund(UUIDPrimaryKey, CreatedAt, Base):
     status: Mapped[str] = mapped_column(Text, nullable=False)
     idempotency_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    confirmation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("confirmations.id"), unique=True
+    )
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
@@ -196,6 +201,60 @@ class Ticket(UUIDPrimaryKey, Base):
         ),
         CheckConstraint("priority IN ('low','normal','high','urgent')", name="tickets_priority"),
         Index("tickets_customer_idx", "customer_id", text("created_at DESC")),
+    )
+
+
+class Confirmation(UUIDPrimaryKey, CreatedAt, Base):
+    """A proposed write awaiting an explicit customer decision (PRD 5.2, 9.3).
+
+    Refund and ticket writes are never executed while a proposal is pending. Keeping
+    the proposal in PostgreSQL (not only inside the LangGraph checkpoint) lets a
+    reloaded conversation show the pending card and makes expiry and single-use
+    enforceable. `proposal_key` is derived from run + tool call, so replaying the
+    interrupt node after a resume cannot create a second proposal.
+    """
+
+    __tablename__ = "confirmations"
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("customers.id"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    order_number: Mapped[str | None] = mapped_column(Text)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="pending")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    proposal_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    idempotency_key: Mapped[str | None] = mapped_column(Text, unique=True)
+    result: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(_in("kind", CONFIRMATION_KINDS), name="confirmations_kind"),
+        CheckConstraint(_in("status", CONFIRMATION_STATUSES), name="confirmations_status"),
+        CheckConstraint("amount IS NULL OR amount > 0", name="confirmations_amount_positive"),
+        CheckConstraint(
+            "kind <> 'refund' OR (order_number IS NOT NULL AND amount IS NOT NULL)",
+            name="confirmations_refund_fields",
+        ),
+        Index(
+            "confirmations_conv_idx",
+            "conversation_id",
+            text("created_at DESC"),
+        ),
     )
 
 

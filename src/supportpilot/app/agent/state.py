@@ -39,9 +39,14 @@ class AgentState(TypedDict, total=False):
     draft: str
     citations: list[str]
 
+    # human-in-the-loop writes
+    pending_write: dict[str, Any] | None
+    confirmation: dict[str, Any] | None
+
     # outcome and accounting
     escalation_reason: str | None
     refused: bool
+    turn_started_at: float
     tier_models: dict[str, str]
     prompt_tokens: int
     completion_tokens: int

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from supportpilot.adapters.db.models import (
     AgentRun,
     AuditLog,
+    Confirmation,
     Conversation,
     Customer,
     Escalation,
@@ -141,6 +142,7 @@ async def _clear_business_data(session: AsyncSession) -> None:
     """Delete in FK-safe order. Only demo/business data; policy rules are re-seeded."""
     for model in (
         ToolCall,
+        Confirmation,
         AgentRun,
         Escalation,
         Message,

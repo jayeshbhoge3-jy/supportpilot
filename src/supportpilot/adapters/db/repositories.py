@@ -19,6 +19,7 @@ from supportpilot.adapters.db.models import (
     Ticket,
 )
 from supportpilot.domain.entities import OrderLine, RefundableOrder
+from supportpilot.domain.refunds import RefundRecord, TicketRecord
 
 ACTIVE_REFUND_STATUSES = ("approved", "processed", "pending_approval")
 
@@ -132,9 +133,90 @@ class RefundsRepo:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_by_key(self, idempotency_key: str) -> Refund | None:
-        stmt = select(Refund).where(Refund.idempotency_key == idempotency_key)
-        return (await self.session.execute(stmt)).scalar_one_or_none()
+    async def get_order_for_update(
+        self, customer_id: uuid.UUID, order_number: str
+    ) -> RefundableOrder | None:
+        order = await OrdersRepo(self.session).get_for_customer_for_update(
+            customer_id, order_number
+        )
+        return to_domain_order(order) if order is not None else None
+
+    async def refunded_total(self, customer_id: uuid.UUID, order_number: str) -> Decimal:
+        stmt = (
+            select(func.coalesce(func.sum(Refund.amount), 0))
+            .join(Order, Refund.order_id == Order.id)
+            .where(
+                Order.customer_id == customer_id,
+                Order.order_number == order_number,
+                Refund.status.in_(ACTIVE_REFUND_STATUSES),
+            )
+        )
+        return Decimal((await self.session.execute(stmt)).scalar_one())
+
+    async def refunded_last_24h(self, customer_id: uuid.UUID, now: datetime) -> Decimal:
+        stmt = select(func.coalesce(func.sum(Refund.amount), 0)).where(
+            Refund.customer_id == customer_id,
+            Refund.status.in_(ACTIVE_REFUND_STATUSES),
+            Refund.created_at >= now - timedelta(hours=24),
+        )
+        return Decimal((await self.session.execute(stmt)).scalar_one())
+
+    async def get_by_key(self, idempotency_key: str) -> RefundRecord | None:
+        stmt = (
+            select(Refund, Order.order_number)
+            .join(Order, Refund.order_id == Order.id)
+            .where(Refund.idempotency_key == idempotency_key)
+        )
+        row = (await self.session.execute(stmt)).first()
+        if row is None:
+            return None
+        refund, order_number = row
+        return RefundRecord(
+            id=refund.id,
+            order_number=order_number,
+            amount=refund.amount,
+            status=refund.status,
+        )
+
+    async def create(
+        self,
+        *,
+        customer_id: uuid.UUID,
+        order_number: str,
+        amount: Decimal,
+        reason: str,
+        status: str,
+        idempotency_key: str,
+        run_id: uuid.UUID,
+        confirmation_id: uuid.UUID,
+        confirmed_at: datetime,
+    ) -> RefundRecord:
+        order_id = (
+            await self.session.execute(
+                select(Order.id).where(
+                    Order.customer_id == customer_id, Order.order_number == order_number
+                )
+            )
+        ).scalar_one()
+        refund = Refund(
+            order_id=order_id,
+            customer_id=customer_id,
+            amount=amount,
+            reason=reason,
+            status=status,
+            idempotency_key=idempotency_key,
+            run_id=run_id,
+            confirmation_id=confirmation_id,
+            confirmed_at=confirmed_at,
+        )
+        self.session.add(refund)
+        await self.session.flush()
+        return RefundRecord(
+            id=refund.id,
+            order_number=order_number,
+            amount=refund.amount,
+            status=refund.status,
+        )
 
     async def add(self, refund: Refund) -> Refund:
         self.session.add(refund)
@@ -209,17 +291,75 @@ class TicketsRepo:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_by_key(self, idempotency_key: str) -> Ticket | None:
+    async def get_by_key(self, idempotency_key: str) -> TicketRecord | None:
         stmt = select(Ticket).where(Ticket.idempotency_key == idempotency_key)
-        return (await self.session.execute(stmt)).scalar_one_or_none()
+        ticket = (await self.session.execute(stmt)).scalar_one_or_none()
+        return _ticket_record(ticket) if ticket is not None else None
 
-    async def get_for_customer(self, customer_id: uuid.UUID, ticket_number: str) -> Ticket | None:
+    async def get_recent_for_conversation_category(
+        self, conversation_id: uuid.UUID, category: str, *, since: datetime
+    ) -> TicketRecord | None:
+        stmt = (
+            select(Ticket)
+            .where(
+                Ticket.conversation_id == conversation_id,
+                Ticket.category == category,
+                Ticket.created_at >= since,
+            )
+            .order_by(Ticket.created_at.desc())
+            .limit(1)
+        )
+        ticket = (await self.session.execute(stmt)).scalar_one_or_none()
+        return _ticket_record(ticket) if ticket is not None else None
+
+    async def get_for_customer(
+        self, customer_id: uuid.UUID, ticket_number: str
+    ) -> TicketRecord | None:
         stmt = select(Ticket).where(
             Ticket.ticket_number == ticket_number, Ticket.customer_id == customer_id
         )
-        return (await self.session.execute(stmt)).scalar_one_or_none()
+        ticket = (await self.session.execute(stmt)).scalar_one_or_none()
+        return _ticket_record(ticket) if ticket is not None else None
+
+    async def create(
+        self,
+        *,
+        ticket_number: str,
+        conversation_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        category: str,
+        subject: str,
+        description: str,
+        priority: str,
+        idempotency_key: str,
+    ) -> TicketRecord:
+        ticket = Ticket(
+            ticket_number=ticket_number,
+            conversation_id=conversation_id,
+            customer_id=customer_id,
+            category=category,
+            subject=subject,
+            description=description,
+            priority=priority,
+            idempotency_key=idempotency_key,
+        )
+        self.session.add(ticket)
+        await self.session.flush()
+        return _ticket_record(ticket)
 
     async def add(self, ticket: Ticket) -> Ticket:
         self.session.add(ticket)
         await self.session.flush()
         return ticket
+
+
+def _ticket_record(ticket: Ticket) -> TicketRecord:
+    return TicketRecord(
+        id=ticket.id,
+        ticket_number=ticket.ticket_number,
+        category=ticket.category,
+        subject=ticket.subject,
+        priority=ticket.priority,
+        status=ticket.status,
+        updated_at=ticket.updated_at,
+    )

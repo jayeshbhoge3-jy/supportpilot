@@ -32,6 +32,28 @@ def tool_end_event(name: str, ok: bool) -> None:
     emit("tool_end", name=name, ok=ok)
 
 
+def confirm_required_event(
+    *,
+    confirmation_id: str,
+    kind: str,
+    title: str,
+    expires_at: str,
+    order_number: str | None = None,
+    amount: str | None = None,
+) -> None:
+    data: dict[str, Any] = {
+        "confirmation_id": confirmation_id,
+        "kind": kind,
+        "title": title,
+        "expires_at": expires_at,
+    }
+    if order_number is not None:
+        data["order_number"] = order_number
+    if amount is not None:
+        data["amount"] = amount
+    emit("confirm_required", **data)
+
+
 def as_sse(event: dict[str, Any]) -> dict[str, str]:
     """Convert a graph event to the dict shape consumed by sse-starlette."""
     return {

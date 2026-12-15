@@ -291,6 +291,66 @@ button:disabled {
   color: var(--sage);
 }
 
+.confirmation-card {
+  margin: 12px 0 6px;
+  padding: 16px 18px;
+  border: 1px solid #e8cab5;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fff9f2, #fdf0e4);
+  box-shadow: 0 10px 26px rgba(91, 58, 24, 0.08);
+}
+
+.confirmation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.confirmation-head .eyebrow {
+  margin: 0;
+}
+
+.confirmation-expiry {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.confirmation-title {
+  margin: 7px 0 2px;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.confirmation-detail {
+  margin: 0;
+  color: var(--accent-dark);
+  font-size: 14px;
+}
+
+.confirmation-copy {
+  margin: 8px 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.confirmation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.confirmation-actions button {
+  padding: 9px 18px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
 /* ---------------------------------------------------------------- picker */
 .picker {
   overflow-y: auto;

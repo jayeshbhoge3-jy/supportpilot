@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from supportpilot.adapters.db.models import (
     AgentRun,
     AgentStep,
+    Confirmation,
     Conversation,
     Escalation,
     Message,
@@ -30,6 +31,7 @@ from supportpilot.domain.chat import (
     RunOutcome,
     TurnStart,
 )
+from supportpilot.domain.confirmations import ConfirmationView
 from supportpilot.logging import get_logger
 
 log = get_logger(__name__)
@@ -41,6 +43,26 @@ def _customer_summary(customer: Any) -> CustomerSummary:
         display_name=customer.display_name,
         tier=customer.tier,
         persona_key=customer.persona_key,
+    )
+
+
+def _confirmation_view(row: Confirmation) -> ConfirmationView:
+    return ConfirmationView(
+        id=row.id,
+        kind=row.kind,
+        title=row.title,
+        status=row.status,
+        conversation_id=row.conversation_id,
+        run_id=row.run_id,
+        customer_id=row.customer_id,
+        order_number=row.order_number,
+        amount=row.amount,
+        payload=dict(row.payload or {}),
+        expires_at=row.expires_at,
+        created_at=row.created_at,
+        decided_at=row.decided_at,
+        consumed_at=row.consumed_at,
+        result=dict(row.result or {}),
     )
 
 
@@ -152,6 +174,19 @@ class DbChatStore:
             if conversation is None:
                 return None
             messages = await repo.list_messages(conversation_id)
+            pending = (
+                await session.execute(
+                    select(Confirmation)
+                    .where(
+                        Confirmation.conversation_id == conversation_id,
+                        Confirmation.customer_id == customer_id,
+                        Confirmation.status == "pending",
+                        Confirmation.expires_at > datetime.now(UTC),
+                    )
+                    .order_by(Confirmation.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
             return ConversationView(
                 id=conversation.id,
                 status=conversation.status,
@@ -159,6 +194,7 @@ class DbChatStore:
                 created_at=conversation.created_at,
                 updated_at=conversation.updated_at,
                 messages=tuple(_message_view(message) for message in messages),
+                pending_confirmation=_confirmation_view(pending) if pending is not None else None,
             )
 
     async def start_turn(

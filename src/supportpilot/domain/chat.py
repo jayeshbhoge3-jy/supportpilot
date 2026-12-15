@@ -12,6 +12,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from supportpilot.domain.confirmations import ConfirmationView
+
 
 @dataclass(frozen=True)
 class CustomerSummary:
@@ -39,6 +41,7 @@ class ConversationView:
     created_at: datetime
     updated_at: datetime
     messages: tuple[MessageView, ...] = ()
+    pending_confirmation: ConfirmationView | None = None
 
 
 @dataclass(frozen=True)

@@ -188,8 +188,26 @@ async def test_list_recent_orders_is_scoped() -> None:
 
 
 def test_schemas_are_strict_and_name_the_tools() -> None:
-    schemas = {spec.name: spec for spec in build_registry().schemas()}
-    assert set(schemas) == {"lookup_order", "list_recent_orders"}
+    registry = build_registry()
+    schemas = {spec.name: spec for spec in registry.schemas()}
+    assert set(schemas) == {
+        "lookup_order",
+        "list_recent_orders",
+        "check_refund_eligibility",
+        "request_refund",
+        "create_ticket",
+        "get_ticket",
+    }
+    assert {spec.name for spec in registry.schemas({"read"})} == {
+        "lookup_order",
+        "list_recent_orders",
+        "check_refund_eligibility",
+        "get_ticket",
+    }
+    assert {spec.name for spec in registry.schemas({"write"})} == {
+        "request_refund",
+        "create_ticket",
+    }
     lookup = schemas["lookup_order"].parameters
     assert lookup["additionalProperties"] is False
     assert lookup["required"] == ["order_number"]

@@ -9,7 +9,7 @@ from supportpilot.config import Settings
 
 
 def test_healthz_returns_ok() -> None:
-    app = create_app(Settings(env="ci"))
+    app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
         response = client.get("/healthz")
     assert response.status_code == 200
@@ -17,21 +17,21 @@ def test_healthz_returns_ok() -> None:
 
 
 def test_request_id_is_echoed() -> None:
-    app = create_app(Settings(env="ci"))
+    app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
         response = client.get("/healthz", headers={"X-Request-ID": "test-request-1"})
     assert response.headers["X-Request-ID"] == "test-request-1"
 
 
 def test_request_id_is_generated() -> None:
-    app = create_app(Settings(env="ci"))
+    app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
         response = client.get("/healthz")
     assert response.headers.get("X-Request-ID")
 
 
 def test_unknown_route_returns_problem_json() -> None:
-    app = create_app(Settings(env="ci"))
+    app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
         response = client.get("/nope")
     assert response.status_code == 404
@@ -48,7 +48,7 @@ def test_readyz_reports_provider_state(monkeypatch: object) -> None:
     monkeypatch.setattr(  # type: ignore[attr-defined]
         "supportpilot.api.health.check_dependencies", all_ok
     )
-    app = create_app(Settings(env="ci"))
+    app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
         response = client.get("/readyz")
     assert response.status_code == 200

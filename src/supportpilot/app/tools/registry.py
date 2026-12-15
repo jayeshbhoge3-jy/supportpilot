@@ -3,6 +3,10 @@
 Every call is validated against a Pydantic model (unknown fields forbidden), executed
 with a context built from the authenticated customer, and recorded with masked
 arguments. Unknown tools and invalid arguments return typed errors to the model.
+
+Write tools are advertised to the model but are never executed by `tool_agent`; it
+validates the arguments, stores a pending proposal and routes through the confirmation
+interrupt first.
 """
 
 from __future__ import annotations
@@ -22,6 +26,18 @@ from supportpilot.app.tools.orders import (
     LookupOrderArgs,
     list_recent_orders,
     lookup_order,
+)
+from supportpilot.app.tools.refunds import (
+    CheckRefundEligibilityArgs,
+    RequestRefundArgs,
+    check_refund_eligibility,
+    request_refund,
+)
+from supportpilot.app.tools.tickets import (
+    CreateTicketArgs,
+    GetTicketArgs,
+    create_ticket,
+    get_ticket,
 )
 from supportpilot.domain.llm import ToolSpec
 from supportpilot.logging import get_logger
@@ -44,6 +60,9 @@ class ToolRegistry:
     def __init__(self, definitions: list[ToolDefinition]) -> None:
         self._tools = {definition.name: definition for definition in definitions}
 
+    def definition(self, name: str) -> ToolDefinition | None:
+        return self._tools.get(name)
+
     def schemas(self, kinds: set[str] | None = None) -> list[ToolSpec]:
         allowed = kinds or {"read", "write"}
         return [
@@ -64,33 +83,33 @@ class ToolRegistry:
         schema.setdefault("additionalProperties", False)
         return schema
 
-    async def call(self, name: str, raw_args: str, ctx: ToolContext) -> ToolResult:
-        started = time.perf_counter()
+    def validate(self, name: str, raw_args: str) -> tuple[ToolDefinition, BaseModel] | ToolResult:
+        """Validate arguments without executing. Used before proposing a write."""
         definition = self._tools.get(name)
         if definition is None:
-            result = ToolResult.deny("unknown_tool")
-            await self._record(ctx, name, {"raw": raw_args[:200]}, result, started)
-            log.warning("tool_unknown", tool=name, run_id=str(ctx.run_id))
-            return result
-
+            return ToolResult.deny("unknown_tool")
         try:
             payload = json.loads(raw_args or "{}")
             if not isinstance(payload, dict):
                 raise ValueError("arguments must be an object")
-            args = definition.args_model.model_validate(payload)
-        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-            result = ToolResult.error("invalid_arguments")
-            await self._record(
-                ctx,
-                name,
-                {"raw": raw_args[:200]},
-                result,
-                started,
-                detail=str(exc)[:200],
-            )
-            log.info("tool_invalid_args", tool=name, run_id=str(ctx.run_id))
-            return result
+            return definition, definition.args_model.model_validate(payload)
+        except (json.JSONDecodeError, ValidationError, ValueError):
+            return ToolResult.error("invalid_arguments")
 
+    async def call(self, name: str, raw_args: str, ctx: ToolContext) -> ToolResult:
+        started = time.perf_counter()
+        prepared = self.validate(name, raw_args)
+        if isinstance(prepared, ToolResult):
+            await self._record(ctx, name, {"raw": raw_args[:200]}, prepared, started)
+            log.info(
+                "tool_rejected",
+                tool=name,
+                run_id=str(ctx.run_id),
+                reason=prepared.reason,
+            )
+            return prepared
+
+        definition, args = prepared
         args_masked = mask_data(args.model_dump(mode="json"))
         try:
             result = await definition.handler(ctx, args)
@@ -148,6 +167,44 @@ def build_registry() -> ToolRegistry:
                 ),
                 args_model=ListRecentOrdersArgs,
                 handler=list_recent_orders,
+            ),
+            ToolDefinition(
+                name="check_refund_eligibility",
+                description=(
+                    "Check whether an order can be refunded and the maximum refundable "
+                    "amount. Always call this before proposing a refund."
+                ),
+                args_model=CheckRefundEligibilityArgs,
+                handler=check_refund_eligibility,
+            ),
+            ToolDefinition(
+                name="request_refund",
+                description=(
+                    "Propose a refund for the signed-in customer's delivered order. The "
+                    "customer must approve the exact order and amount before it is created."
+                ),
+                args_model=RequestRefundArgs,
+                handler=request_refund,
+                kind="write",
+            ),
+            ToolDefinition(
+                name="create_ticket",
+                description=(
+                    "Propose a support ticket for a damaged, missing or late order. The "
+                    "customer must approve before the ticket is created."
+                ),
+                args_model=CreateTicketArgs,
+                handler=create_ticket,
+                kind="write",
+            ),
+            ToolDefinition(
+                name="get_ticket",
+                description=(
+                    "Look up one support ticket owned by the signed-in customer. Returns "
+                    "status, priority and the last update."
+                ),
+                args_model=GetTicketArgs,
+                handler=get_ticket,
             ),
         ]
     )

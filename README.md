@@ -10,9 +10,10 @@ vectors + reranking) with citations; guardrails, traces and an evaluation gate r
 ## Status
 
 Built phase by phase from `SupportPilot PRD, Architecture and Build Guide v1.0`.
-Current phase: **Phase 3 — order-status chat slice** (customer JWT demo login,
-LangGraph agent, SSE streaming, preserved tool traces, PII masking, human handoff,
-and a Next.js demo chat).
+Current phase: **Phase 4 — refunds and tickets with human confirmation** (LangGraph
+interrupt + PostgreSQL checkpointer, recorded customer approval before any write,
+idempotent `/confirm`, over-limit escalation, tickets, and a confirmation card in the
+Next.js chat).
 
 ## Stack
 
@@ -37,7 +38,7 @@ uv sync --group dev
 docker compose up -d
 uv run alembic upgrade head
 uv run python -m supportpilot.cli.seed
-uv run uvicorn supportpilot.api.main:app --reload
+uv run python -m supportpilot.cli.serve --reload
 ```
 
 In a second terminal, start the demo chat:
@@ -60,8 +61,13 @@ uv sync --group dev
 docker compose up -d
 uv run alembic upgrade head
 uv run python -m supportpilot.cli.seed
-uv run uvicorn supportpilot.api.main:app --reload
+uv run python -m supportpilot.cli.serve --reload
 ```
+
+Start the API through `supportpilot.cli.serve` (what `make dev` runs) rather than
+plain `uvicorn`: on Windows uvicorn's default Proactor event loop is incompatible with
+psycopg's async connections used by the LangGraph PostgreSQL checkpointer, so the
+entrypoint selects a selector loop there.
 
 The API starts in `LLM_MODE=fake`, so no provider keys are needed for development and
 tests. Fake chat turns use `DemoLLM`, a deterministic heuristic model that classifies
@@ -81,12 +87,25 @@ and a foreign resource returns `404` rather than revealing that it exists.
 - `POST /v1/auth/demo-login` — `{ "persona_id": "maya" }` → 15-minute HS256 token
 - `POST /v1/conversations` — start a conversation
 - `POST /v1/conversations/{id}/messages` — one turn, streamed as SSE
-- `GET /v1/conversations/{id}` — messages plus run metadata
+- `POST /v1/conversations/{id}/confirm` — approve or decline a pending write
+- `GET /v1/conversations/{id}` — messages plus run metadata and `pending_confirmation`
 
-The SSE stream emits `run_started`, `tool_start`, `tool_end`, `token`, optional
-`handoff`, and exactly one terminal `done` or `error`. User text is PII-masked before
-it is stored or sent to a model; only masked arguments and results are recorded in
-`tool_calls`.
+The SSE stream emits `run_started`, `tool_start`, `tool_end`, `confirm_required`,
+`token`, optional `handoff`, and exactly one terminal `done` or `error` per request.
+User text is PII-masked before it is stored or sent to a model; only masked arguments
+and results are recorded in `tool_calls`.
+
+Write tools (`request_refund`, `create_ticket`) never execute on their own. The graph
+stops at a LangGraph interrupt and emits `confirm_required` with the exact order,
+amount or ticket subject; the paused run is held in the PostgreSQL checkpointer. The
+customer approves or declines via `/confirm` with an `Idempotency-Key` header, and the
+graph resumes to re-check eligibility under a row lock before writing. Replaying the
+same key and body returns the stored SSE stream; reusing a key with a different body
+returns `422`, and a used or expired confirmation returns `409`. Pending confirmations
+expire after 15 minutes and are superseded by the next customer message. Refunds above
+the policy auto-approval limit (or blocked by the human limit or daily cap) are stored
+as `pending_approval` and escalated; no refund or ticket row exists without an approved,
+recorded confirmation.
 
 ## LLM gateway
 
@@ -119,8 +138,11 @@ Frontend checks:
 cd web
 npm run lint
 npm run build
-npm run test:e2e                   # needs the API on :8000 and local Chrome
+npm run test:e2e                   # needs the API on :8000, seeded DB and local Chrome
 ```
+
+The E2E refund approval writes to the demo database; reseed with
+`uv run python -m supportpilot.cli.seed --force` before rerunning the suite.
 
 ## Repository layout
 

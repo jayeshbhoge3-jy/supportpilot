@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -10,9 +11,11 @@ from decimal import Decimal
 from typing import Any
 
 from supportpilot.adapters.llm.demo import DemoLLM
+from supportpilot.adapters.llm.fake import FakeToolCall, FakeTurn
 from supportpilot.app.agent import GraphDeps, build_graph
 from supportpilot.app.agent.routing import (
     route_after_classify,
+    route_after_confirm,
     route_after_sanitize,
     route_after_tool_agent,
 )
@@ -20,6 +23,7 @@ from supportpilot.app.agent.state import AgentState
 from supportpilot.app.tools import ToolContext, build_registry
 from supportpilot.config import Settings
 from supportpilot.domain.entities import OrderLine, RefundableOrder
+from supportpilot.domain.llm import Tier
 
 CUSTOMER_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
 
@@ -132,6 +136,9 @@ async def run_graph(
     text: str,
     *,
     orders: list[RefundableOrder] | None = None,
+    llm: DemoLLM | None = None,
+    settings: Settings | None = None,
+    turn_started_at: float | None = None,
 ) -> tuple[AgentState, list[dict[str, Any]], RecordingObserver]:
     observer = RecordingObserver()
     reader = FakeOrders(orders or [delivered_order()])
@@ -141,6 +148,8 @@ async def run_graph(
         customer_id: uuid.UUID,
         conversation_id: uuid.UUID,
         run_id: uuid.UUID,
+        *,
+        confirmation: Any = None,
     ) -> Any:
         yield ToolContext(
             customer_id=customer_id,
@@ -148,20 +157,24 @@ async def run_graph(
             run_id=run_id,
             orders=reader,
             observer=observer,
+            confirmation=confirmation,
         )
 
     graph = build_graph(
         GraphDeps(
-            settings=Settings(env="ci"),
-            llm=DemoLLM(),
+            settings=settings or Settings(env="ci"),
+            llm=llm or DemoLLM(),
             tools=build_registry(),
             observer=observer,
             tool_context_factory=context_factory,
         )
     )
+    state = make_state(text)
+    if turn_started_at is not None:
+        state["turn_started_at"] = turn_started_at
     events: list[dict[str, Any]] = []
     final: AgentState | None = None
-    async for mode, chunk in graph.astream(make_state(text), stream_mode=["custom", "values"]):
+    async for mode, chunk in graph.astream(state, stream_mode=["custom", "values"]):
         if mode == "custom":
             events.append(chunk)
         elif mode == "values":
@@ -283,3 +296,58 @@ def test_pure_routing_rules() -> None:
         route_after_tool_agent(AgentState(tool_loop=True, escalation_reason="budget_exceeded"))
         == "escalate"
     )
+    assert route_after_confirm(AgentState(confirmation={"decision": "approve"})) == "execute_write"
+    assert route_after_confirm(AgentState(confirmation={"decision": "decline"})) == "decline"
+    assert route_after_confirm(AgentState()) == "decline"
+
+
+class LoopingLLM(DemoLLM):
+    """Always asks for another read so the iteration budget is the only stop."""
+
+    def _next_turn(self, tier: Tier) -> FakeTurn:
+        call = self.calls[-1]
+        if (
+            tier is Tier.AGENT
+            and call.tools
+            and any(message.role == "tool" for message in call.messages)
+        ):
+            return FakeTurn(
+                tool_calls=(FakeToolCall("lookup_order", {"order_number": "NL-10042"}),)
+            )
+        return super()._next_turn(tier)
+
+
+async def test_iteration_budget_stops_a_tool_loop() -> None:
+    final, events, observer = await run_graph(
+        "Where is my order NL-10042?",
+        llm=LoopingLLM(),
+        settings=Settings(env="ci", max_tool_iterations=2),
+    )
+
+    assert final["escalation_reason"] == "budget_exceeded"
+    assert final["draft"] == "I'm having trouble right now. A teammate will follow up."
+    assert len(observer.tool_calls) == 2
+    assert [e["event"] for e in events].count("tool_start") == 2
+    assert observer.steps[-1] == "escalate"
+
+
+async def test_token_budget_escalates_before_the_agent_runs() -> None:
+    final, _, observer = await run_graph(
+        "Where is my order NL-10042?",
+        settings=Settings(env="ci", turn_token_budget=1),
+    )
+
+    assert final["escalation_reason"] == "budget_exceeded"
+    assert observer.steps == ["sanitize", "classify", "tool_agent", "escalate"]
+    assert observer.tool_calls == []
+
+
+async def test_time_budget_escalates_at_the_next_node() -> None:
+    final, _, observer = await run_graph(
+        "Where is my order NL-10042?",
+        settings=Settings(env="ci", turn_time_budget_s=25),
+        turn_started_at=time.monotonic() - 3600,
+    )
+
+    assert final["escalation_reason"] == "budget_exceeded"
+    assert observer.steps == ["sanitize", "classify", "escalate"]

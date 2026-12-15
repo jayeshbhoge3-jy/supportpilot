@@ -17,7 +17,7 @@ dev-setup:
 	uv run python -m supportpilot.cli.seed
 
 dev:
-	uv run uvicorn supportpilot.api.main:app --reload --port 8000
+	uv run python -m supportpilot.cli.serve --reload --port 8000
 
 web:
 	cd web && npm run dev

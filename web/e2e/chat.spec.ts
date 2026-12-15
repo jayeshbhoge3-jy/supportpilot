@@ -48,4 +48,73 @@ test.describe("SupportPilot chat", () => {
     await expect(handoff).toContainText("teammate");
     await expect(page.getByTestId("composer")).toBeEnabled();
   });
+
+  test("approves a refund only after the confirmation card", async ({ page }) => {
+    await page.getByTestId("persona-maya").click();
+    await page.getByTestId("start-chat").click();
+
+    await page
+      .getByTestId("composer")
+      .fill("I want a refund for order NL-10042.");
+    await page.getByTestId("send-button").click();
+
+    const card = page.getByTestId("confirmation-card");
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("Refund approval");
+    await expect(card).toContainText("Refund NL-10042");
+    await expect(card).toContainText("$88.00");
+    // The turn is paused: nothing is written until the customer decides.
+    await expect(page.getByTestId("composer")).toBeDisabled();
+
+    await page.getByTestId("confirm-approve").click();
+
+    const assistant = page.getByTestId("message-assistant").last();
+    await expect(assistant).toContainText("has been approved");
+    await expect(assistant).toContainText("88.00");
+    await expect(page.getByTestId("confirmation-card")).toHaveCount(0);
+    await expect(page.getByTestId("composer")).toBeEnabled();
+  });
+
+  test("declining a refund leaves the order untouched", async ({ page }) => {
+    await page.getByTestId("persona-daniel").click();
+    await page.getByTestId("start-chat").click();
+
+    await page
+      .getByTestId("composer")
+      .fill("I want a refund for order NL-10043.");
+    await page.getByTestId("send-button").click();
+
+    const card = page.getByTestId("confirmation-card");
+    await expect(card).toContainText("$89.00");
+    await page.getByTestId("confirm-decline").click();
+
+    await expect(
+      page.getByTestId("message-assistant").last(),
+    ).toContainText("haven't issued a refund");
+    await expect(page.getByTestId("confirmation-card")).toHaveCount(0);
+    await expect(page.getByTestId("composer")).toBeEnabled();
+  });
+
+  test("opens a ticket after confirmation and reports its number", async ({
+    page,
+  }) => {
+    await page.getByTestId("persona-maya").click();
+    await page.getByTestId("start-chat").click();
+
+    await page
+      .getByTestId("composer")
+      .fill("Please open a ticket: my order NL-10042 arrived damaged.");
+    await page.getByTestId("send-button").click();
+
+    const card = page.getByTestId("confirmation-card");
+    await expect(card).toContainText("Ticket approval");
+    await expect(card).toContainText("Support request for NL-10042");
+    await page.getByTestId("confirm-approve").click();
+
+    await expect(
+      page.getByTestId("message-assistant").last(),
+    ).toContainText(/I've created ticket SP-[A-Z0-9]{6,12}/);
+    await expect(page.getByTestId("confirmation-card")).toHaveCount(0);
+    await expect(page.getByTestId("composer")).toBeEnabled();
+  });
 });

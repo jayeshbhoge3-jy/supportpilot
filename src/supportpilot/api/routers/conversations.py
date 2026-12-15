@@ -6,18 +6,21 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, Response, status
+from fastapi import APIRouter, Header, Path, Query, Response, status
 from sse_starlette.sse import EventSourceResponse
 
 from supportpilot.api.deps import ChatServiceDep, PrincipalDep, StoreDep
 from supportpilot.api.errors import Problem
 from supportpilot.api.schemas import (
+    ConfirmationOut,
+    ConfirmRequest,
     ConversationListItem,
     ConversationListOut,
     ConversationOut,
     MessageOut,
     SendMessageRequest,
 )
+from supportpilot.app.agent.events import as_sse
 from supportpilot.app.security.sanitize import SanitizeError
 from supportpilot.app.services.chat_service import ConversationClosed, ConversationNotFound
 from supportpilot.domain.chat import ConversationView
@@ -36,6 +39,7 @@ def _item(view: ConversationView) -> ConversationListItem:
 
 
 def _conversation(view: ConversationView) -> ConversationOut:
+    pending = view.pending_confirmation
     return ConversationOut(
         **_item(view).model_dump(),
         messages=[
@@ -49,6 +53,18 @@ def _conversation(view: ConversationView) -> ConversationOut:
             )
             for message in view.messages
         ],
+        pending_confirmation=(
+            ConfirmationOut(
+                id=pending.id,
+                kind=pending.kind,
+                title=pending.title,
+                order_number=pending.order_number,
+                amount=pending.amount,
+                expires_at=pending.expires_at,
+            )
+            if pending is not None
+            else None
+        ),
     )
 
 
@@ -118,6 +134,68 @@ async def send_message(
 
     return EventSourceResponse(
         events(),
+        ping=15,
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/{conversation_id}/confirm")
+async def confirm_write(
+    conversation_id: Annotated[uuid.UUID, Path()],
+    body: ConfirmRequest,
+    idempotency_key: Annotated[uuid.UUID, Header(alias="Idempotency-Key")],
+    principal: PrincipalDep,
+    service: ChatServiceDep,
+) -> EventSourceResponse:
+    """Approve or decline a pending write, then resume the interrupted graph (PRD 9.3)."""
+    prepared = await service.prepare_confirmation(
+        customer_id=principal.customer_id,
+        conversation_id=conversation_id,
+        confirmation_id=body.confirmation_id,
+        decision=body.decision,
+        idempotency_key=idempotency_key,
+    )
+    if prepared.outcome == "not_found":
+        raise Problem(404, "Not found", type_slug="confirmation-not-found")
+    if prepared.outcome == "expired":
+        raise Problem(
+            409,
+            "Confirmation expired",
+            type_slug="confirmation-expired",
+            detail="This request timed out. Please ask again.",
+        )
+    if prepared.outcome == "mismatch":
+        raise Problem(
+            422,
+            "Validation failed",
+            type_slug="idempotency-key-reused",
+            detail="This Idempotency-Key was already used with a different request.",
+        )
+    if prepared.outcome == "in_progress":
+        raise Problem(
+            409,
+            "Confirmation in progress",
+            type_slug="confirmation-in-progress",
+            detail="The decision is already being processed.",
+        )
+    if prepared.outcome == "replay":
+        return EventSourceResponse(
+            (as_sse(event) for event in prepared.events),
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    turn = prepared.turn
+    if turn is None:
+        raise Problem(500, "Internal server error", type_slug="internal-error")
+
+    async def resumed() -> AsyncIterator[dict[str, str]]:
+        async for event in service.stream_confirmation(turn):
+            yield event
+
+    return EventSourceResponse(
+        resumed(),
         ping=15,
         headers={
             "Cache-Control": "no-cache",

@@ -12,7 +12,7 @@ pytestmark = pytest.mark.integration
 
 
 def test_readyz_with_real_dependencies() -> None:
-    app = create_app(Settings(env="ci"))
+    app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
         response = client.get("/readyz")
     assert response.status_code == 200, response.text

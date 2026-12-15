@@ -5,12 +5,18 @@ import type { FormEvent } from "react";
 
 import {
   ApiError,
+  confirmWrite,
   createConversation,
   demoLogin,
   fetchPersonas,
   streamMessage,
 } from "@/lib/api";
-import type { Customer, Persona, SseEvent } from "@/lib/api";
+import type {
+  Customer,
+  PendingConfirmation,
+  Persona,
+  SseEvent,
+} from "@/lib/api";
 
 interface ToolChip {
   id: string;
@@ -32,9 +38,17 @@ interface Session {
   customer: Customer;
 }
 
+interface ConfirmationState extends PendingConfirmation {
+  assistantId: string;
+}
+
 const TOOL_LABELS: Record<string, string> = {
   lookup_order: "Looking up order",
   list_recent_orders: "Checking recent orders",
+  check_refund_eligibility: "Checking refund eligibility",
+  request_refund: "Issuing refund",
+  create_ticket: "Creating ticket",
+  get_ticket: "Checking ticket",
 };
 
 function toolLabel(name: string): string {
@@ -62,6 +76,10 @@ export default function Chat() {
   const [starting, setStarting] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<ConfirmationState | null>(
+    null,
+  );
+  const [deciding, setDeciding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const counter = useRef(0);
@@ -166,6 +184,16 @@ export default function Chat() {
           return { ...message, tools };
         }),
       );
+    } else if (event.event === "confirm_required" && event.data.confirmation_id) {
+      setConfirmation({
+        confirmation_id: event.data.confirmation_id,
+        kind: event.data.kind ?? "refund",
+        title: event.data.title ?? "Confirm this request",
+        order_number: event.data.order_number,
+        amount: event.data.amount,
+        expires_at: event.data.expires_at ?? "",
+        assistantId,
+      });
     } else if (event.event === "handoff") {
       setHandoff(
         event.data.message ??
@@ -214,6 +242,7 @@ export default function Chat() {
     setInput("");
     setError(null);
     setHandoff(null);
+    setConfirmation(null);
     setStreaming(true);
 
     const controller = new AbortController();
@@ -255,6 +284,54 @@ export default function Chat() {
     }
   }
 
+  async function decide(decision: "approve" | "decline") {
+    if (!session || !confirmation || deciding || streaming) {
+      return;
+    }
+    const active = confirmation;
+    setDeciding(true);
+    setError(null);
+    setHandoff(null);
+    setMessages((previous) =>
+      previous.map((message) =>
+        message.id === active.assistantId
+          ? { ...message, streaming: true }
+          : message,
+      ),
+    );
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const events = await confirmWrite(
+        session.token,
+        session.conversationId,
+        active.confirmation_id,
+        decision,
+        crypto.randomUUID(),
+        controller.signal,
+      );
+      for await (const event of events) {
+        handleEvent(event, active.assistantId);
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(messageOf(cause));
+      }
+    } finally {
+      setDeciding(false);
+      setConfirmation(null);
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === active.assistantId
+            ? { ...message, streaming: false }
+            : message,
+        ),
+      );
+      abortRef.current = null;
+    }
+  }
+
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void send(input);
@@ -266,6 +343,8 @@ export default function Chat() {
     setSelected(null);
     setMessages([]);
     setHandoff(null);
+    setConfirmation(null);
+    setDeciding(false);
     setError(null);
     setInput("");
     setStreaming(false);
@@ -320,7 +399,7 @@ export default function Chat() {
                 void startChat(selected);
               }
             }}
-            disabled={starting || streaming || !selected}
+            disabled={starting || streaming || deciding || !selected}
           >
             New conversation
           </button>
@@ -469,6 +548,64 @@ export default function Chat() {
                 </article>
               ))}
 
+              {confirmation ? (
+                <div className="confirmation-card" data-testid="confirmation-card">
+                  <div className="confirmation-head">
+                    <p className="eyebrow">
+                      {confirmation.kind === "ticket"
+                        ? "Ticket approval"
+                        : "Refund approval"}
+                    </p>
+                    {confirmation.expires_at ? (
+                      <span className="confirmation-expiry">
+                        Expires{" "}
+                        {new Date(confirmation.expires_at).toLocaleTimeString(
+                          [],
+                          { hour: "2-digit", minute: "2-digit" },
+                        )}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="confirmation-title">{confirmation.title}</p>
+                  {confirmation.amount ? (
+                    <p className="confirmation-detail">
+                      {confirmation.order_number
+                        ? `Order ${confirmation.order_number} · `
+                        : ""}
+                      <strong>${confirmation.amount}</strong>
+                    </p>
+                  ) : confirmation.order_number ? (
+                    <p className="confirmation-detail">
+                      Order {confirmation.order_number}
+                    </p>
+                  ) : null}
+                  <p className="confirmation-copy">
+                    Nothing is created until you choose. This request expires
+                    shortly.
+                  </p>
+                  <div className="confirmation-actions">
+                    <button
+                      className="primary-button"
+                      type="button"
+                      data-testid="confirm-approve"
+                      disabled={deciding || streaming}
+                      onClick={() => void decide("approve")}
+                    >
+                      {deciding ? "Working…" : "Approve"}
+                    </button>
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      data-testid="confirm-decline"
+                      disabled={deciding || streaming}
+                      onClick={() => void decide("decline")}
+                    >
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               {handoff ? (
                 <div className="banner banner-handoff" data-testid="handoff-banner">
                   <strong>Handed to a teammate.</strong> {handoff}
@@ -509,13 +646,15 @@ export default function Chat() {
                   }
                 }}
                 placeholder={
-                  streaming
-                    ? "The agent is replying…"
-                    : "Ask about an order, a refund or talk to a person…"
+                  confirmation
+                    ? "Approve or decline the request above…"
+                    : streaming
+                      ? "The agent is replying…"
+                      : "Ask about an order, a refund or talk to a person…"
                 }
                 maxLength={2000}
                 rows={2}
-                disabled={streaming}
+                disabled={streaming || Boolean(confirmation)}
               />
               <div className="composer-foot">
                 <span className="hint">
@@ -525,7 +664,9 @@ export default function Chat() {
                   className="primary-button"
                   type="submit"
                   data-testid="send-button"
-                  disabled={streaming || !input.trim()}
+                  disabled={
+                    streaming || Boolean(confirmation) || !input.trim()
+                  }
                 >
                   Send
                 </button>

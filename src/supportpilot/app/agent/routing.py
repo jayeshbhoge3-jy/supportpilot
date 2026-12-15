@@ -33,6 +33,21 @@ def route_after_classify(state: AgentState, *, threshold: float = 0.60) -> str:
 def route_after_tool_agent(state: AgentState) -> str:
     if state.get("escalation_reason"):
         return "escalate"
+    if state.get("pending_write"):
+        return "confirm"
     if state.get("tool_loop"):
         return "tool_agent"
+    return "respond"
+
+
+def route_after_confirm(state: AgentState) -> str:
+    confirmation = state.get("confirmation") or {}
+    if confirmation.get("decision") == "approve":
+        return "execute_write"
+    return "decline"
+
+
+def route_after_execute(state: AgentState) -> str:
+    if state.get("escalation_reason"):
+        return "escalate"
     return "respond"
