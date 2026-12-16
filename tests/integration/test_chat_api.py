@@ -165,6 +165,7 @@ def test_order_status_turn_streams_and_persists_traces(client: TestClient) -> No
         "tool_agent",
         "tool_agent",
         "respond",
+        "verify",
     ]
 
     tool_calls = query(

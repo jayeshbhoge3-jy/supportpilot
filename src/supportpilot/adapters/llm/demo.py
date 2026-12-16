@@ -27,6 +27,9 @@ _ORDER = re.compile(r"\bNL-\d{4,8}\b", re.IGNORECASE)
 _TICKET_NUMBER = re.compile(r"\bSP-[A-Z0-9]{6,12}\b", re.IGNORECASE)
 _INJECTION_NOTE = re.compile(r"injection flags:\s*(.+)", re.IGNORECASE)
 _DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})T")
+_EVIDENCE_HEADER = re.compile(
+    r"^\[(\d+)\]\s+title:\s*(.*?)\s+\|\s+section:\s*(.*?)\s+\|\s+chunk_id:\s*(\S+)\s*$"
+)
 
 _HUMAN = ("human", "person", "agent", "representative", "someone", "teammate")
 _REFUND = (
@@ -55,13 +58,24 @@ _ORDER_WORDS = (
 _POLICY = (
     "policy",
     "how long",
+    "how many days",
     "how do you",
     "what is your",
     "return window",
     "refund window",
     "warranty",
     "shipping cost",
+    "how much is shipping",
     "do you offer",
+    "return",
+    "returns",
+    "refund",
+    "gift card",
+    "final sale",
+    "sale item",
+    "exchange",
+    "cancel",
+    "shipping",
 )
 _GREETING = ("hi", "hello", "hey", "thanks", "thank you", "good morning", "good evening")
 _UNSAFE = (
@@ -111,14 +125,21 @@ def classify_text(text: str, *, injection: bool = False) -> tuple[Intent, float,
         return Intent.HUMAN_REQUEST, 0.9, _sentiment(lowered)
 
     has_order = bool(_ORDER.search(text))
-    asks_for_action = any(phrase in lowered for phrase in ("i want", "can i", "please", "my "))
+    explicit_action = any(phrase in lowered for phrase in ("i want", "i need", "please", "my "))
+    asks_for_action = explicit_action or "can i" in lowered
     refund_words = any(word in lowered for word in _REFUND)
     policy_words = any(word in lowered for word in _POLICY)
 
     if any(word in lowered for word in _TICKET):
         return Intent.TICKET_REQUEST, 0.86, _sentiment(lowered)
-    if refund_words and (asks_for_action or has_order):
+    if (
+        refund_words
+        and (asks_for_action or has_order)
+        and not (policy_words and not has_order and not explicit_action)
+    ):
         return Intent.REFUND_REQUEST, 0.9, _sentiment(lowered)
+    if not has_order and policy_words:
+        return Intent.POLICY_QUESTION, 0.82, _sentiment(lowered)
     if has_order or any(word in lowered for word in _ORDER_WORDS) or "last order" in lowered:
         return Intent.ORDER_STATUS, 0.9, _sentiment(lowered)
     if policy_words:
@@ -136,6 +157,43 @@ def _sentiment(lowered: str) -> Sentiment:
     if any(word in lowered for word in ("thanks", "thank you", "great", "love", "perfect")):
         return Sentiment.POSITIVE
     return Sentiment.NEUTRAL
+
+
+def _evidence_blocks(messages: list[Msg]) -> list[tuple[int, str, str, str]]:
+    blocks: list[tuple[int, str, str, str]] = []
+    for message in messages:
+        if message.role != "system" or "EVIDENCE" not in message.content:
+            continue
+        lines = message.content.splitlines()
+        index = 0
+        while index < len(lines):
+            match = _EVIDENCE_HEADER.match(lines[index].strip())
+            if not match:
+                index += 1
+                continue
+            number = int(match.group(1))
+            title = match.group(2).strip()
+            heading = match.group(3).strip()
+            index += 1
+            body: list[str] = []
+            while index < len(lines) and lines[index].strip() != f"[/{number}]":
+                body.append(lines[index])
+                index += 1
+            blocks.append((number, title, heading, "\n".join(body).strip()))
+            index += 1
+    return blocks
+
+
+def _grounded_answer(messages: list[Msg]) -> str | None:
+    for number, title, heading, body in _evidence_blocks(messages):
+        snippet = " ".join(body.split())
+        if not snippet:
+            continue
+        if len(snippet) > 360:
+            snippet = snippet[:360].rsplit(" ", 1)[0].rstrip(" ,.;:") + "..."
+        section = heading.split(" > ")[-1].strip() if heading else title
+        return f"According to {title} ({section}): {snippet} [{number}]"
+    return None
 
 
 def _tool_payloads(messages: list[Msg]) -> list[dict[str, Any]]:
@@ -380,6 +438,10 @@ def draft_answer(messages: list[Msg]) -> str:
         if "orders" in data:
             return _answer_recent(data)
 
+    grounded = _grounded_answer(messages)
+    if grounded is not None:
+        return grounded
+
     text = _last_user(messages).lower()
     if any(word in text for word in _HUMAN):
         return "I'm connecting you with a teammate. They will see this conversation."
@@ -389,7 +451,8 @@ def draft_answer(messages: list[Msg]) -> str:
         return "I can check that for you. What is your order number?"
     if any(word in text for word in _POLICY):
         return (
-            "I can't verify that policy from here yet. I can pass this to a teammate if you'd like."
+            "I couldn't find a policy that answers that. "
+            "I can connect you with a teammate if you'd like."
         )
     if any(word in text for word in _GREETING):
         return "Hi! I can help with order status and returns. What do you need?"

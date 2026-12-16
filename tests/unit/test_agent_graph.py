@@ -202,6 +202,7 @@ async def test_order_status_flow_uses_lookup_and_streams_answer() -> None:
         "tool_agent",
         "tool_agent",
         "respond",
+        "verify",
     ]
     assert observer.tool_calls == [
         {
@@ -282,7 +283,7 @@ def test_pure_routing_rules() -> None:
     assert classify(confidence=0.9, intent="order_status") == "tool_agent"
     assert classify(confidence=0.9, intent="refund_request") == "tool_agent"
     assert classify(confidence=0.9, intent="ticket_request") == "tool_agent"
-    assert classify(confidence=0.9, intent="policy_question") == "respond"
+    assert classify(confidence=0.9, intent="policy_question") == "retrieve"
     assert classify(confidence=0.9, intent="chitchat") == "respond"
     assert classify(confidence=0.9, intent="human_request") == "escalate"
     assert classify(confidence=0.9, intent="unsafe") == "escalate"

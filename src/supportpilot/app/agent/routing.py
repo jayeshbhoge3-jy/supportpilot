@@ -25,8 +25,8 @@ def route_after_classify(state: AgentState, *, threshold: float = 0.60) -> str:
         return "escalate"
     if intent in ACTION_INTENTS:
         return "tool_agent"
-    # Phase 3 has no retrieval node yet; policy questions get a grounded decline and
-    # Phase 5 routes them to `retrieve`.
+    if intent == "policy_question":
+        return "retrieve"
     return "respond"
 
 
@@ -51,3 +51,12 @@ def route_after_execute(state: AgentState) -> str:
     if state.get("escalation_reason"):
         return "escalate"
     return "respond"
+
+
+def route_after_verify(state: AgentState) -> str:
+    verify = state.get("verify") or {}
+    if state.get("escalation_reason"):
+        return "escalate"
+    if verify.get("passed") is False:
+        return "escalate"
+    return "end"

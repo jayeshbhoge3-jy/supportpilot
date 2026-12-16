@@ -36,8 +36,10 @@ class AgentState(TypedDict, total=False):
     tool_results: list[dict[str, Any]]
     tool_loop: bool
     tool_failures: int
+    chunks: list[dict[str, Any]]
+    retrieval: dict[str, Any]
     draft: str
-    citations: list[str]
+    citations: list[dict[str, Any]]
 
     # human-in-the-loop writes
     pending_write: dict[str, Any] | None

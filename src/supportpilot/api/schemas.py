@@ -83,3 +83,12 @@ class SendMessageRequest(StrictModel):
 class ConfirmRequest(StrictModel):
     confirmation_id: uuid.UUID
     decision: Literal["approve", "decline"]
+
+
+class KbChunkOut(BaseModel):
+    chunk_id: uuid.UUID
+    title: str
+    heading_path: str
+    source_path: str
+    text: str
+    doc_version: int

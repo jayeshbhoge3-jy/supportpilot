@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --group dev
+      - run: uv sync --group dev --extra rag
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src
@@ -59,7 +59,8 @@ jobs:
         with:
           path: ~/.cache/fastembed
           key: models-${{ hashFiles('uv.lock') }}
-      - run: uv sync --group dev
+      - run: uv sync --group dev --extra rag
       - run: uv run alembic upgrade head
       - run: uv run python -m supportpilot.cli.seed
+      - run: uv run python -m supportpilot.cli.ingest
       - run: uv run pytest -m "not live" --cov=supportpilot --cov-fail-under=80

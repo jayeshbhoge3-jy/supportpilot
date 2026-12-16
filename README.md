@@ -10,10 +10,10 @@ vectors + reranking) with citations; guardrails, traces and an evaluation gate r
 ## Status
 
 Built phase by phase from `SupportPilot PRD, Architecture and Build Guide v1.0`.
-Current phase: **Phase 4 — refunds and tickets with human confirmation** (LangGraph
-interrupt + PostgreSQL checkpointer, recorded customer approval before any write,
-idempotent `/confirm`, over-limit escalation, tickets, and a confirmation card in the
-Next.js chat).
+Current phase: **Phase 5 — hybrid RAG with citations** (30-document Northlane KB in
+PostgreSQL + ChromaDB, FastEmbed dense retrieval fused with BM25 through RRF, a
+calibrated grounding threshold with a not-found fallback, verified numbered citations,
+and a citation drawer in the Next.js chat).
 
 ## Stack
 
@@ -34,10 +34,11 @@ Prerequisites: Python 3.12, [uv](https://docs.astral.sh/uv/), Node 20+, Docker.
 
 ```bash
 cp .env.example .env
-uv sync --group dev
+uv sync --group dev --extra rag
 docker compose up -d
 uv run alembic upgrade head
 uv run python -m supportpilot.cli.seed
+uv run python -m supportpilot.cli.ingest
 uv run python -m supportpilot.cli.serve --reload
 ```
 
@@ -57,10 +58,11 @@ Windows (PowerShell) equivalents:
 
 ```powershell
 Copy-Item .env.example .env
-uv sync --group dev
+uv sync --group dev --extra rag
 docker compose up -d
 uv run alembic upgrade head
 uv run python -m supportpilot.cli.seed
+uv run python -m supportpilot.cli.ingest
 uv run python -m supportpilot.cli.serve --reload
 ```
 
@@ -91,9 +93,9 @@ and a foreign resource returns `404` rather than revealing that it exists.
 - `GET /v1/conversations/{id}` — messages plus run metadata and `pending_confirmation`
 
 The SSE stream emits `run_started`, `tool_start`, `tool_end`, `confirm_required`,
-`token`, optional `handoff`, and exactly one terminal `done` or `error` per request.
-User text is PII-masked before it is stored or sent to a model; only masked arguments
-and results are recorded in `tool_calls`.
+`token`, optional `citation`, optional `handoff`, and exactly one terminal `done` or
+`error` per request. User text is PII-masked before it is stored or sent to a model;
+only masked arguments and results are recorded in `tool_calls`.
 
 Write tools (`request_refund`, `create_ticket`) never execute on their own. The graph
 stops at a LangGraph interrupt and emits `confirm_required` with the exact order,
@@ -106,6 +108,42 @@ expire after 15 minutes and are superseded by the next customer message. Refunds
 the policy auto-approval limit (or blocked by the human limit or daily cap) are stored
 as `pending_approval` and escalated; no refund or ticket row exists without an approved,
 recorded confirmation.
+
+## Knowledge base and citations
+
+`kb/` holds 30 Northlane policy and FAQ Markdown documents. `kb/_outdated/` contains
+superseded fixtures that ingest deliberately skips. Both local setup and CI run:
+
+```bash
+uv run python -m supportpilot.cli.ingest   # make ingest
+uv run python -m supportpilot.cli.reindex  # make reindex
+```
+
+- Ingest accepts Markdown, plain text and PDF up to 2 MB, rejects unsupported or empty
+  files, and chunks by headings, then paragraphs/table rows/list items (~400 tokens with
+  60-token overlap). Table rows and list items are never split.
+- Each document is hashed: re-ingesting unchanged content adds zero chunks. Changed
+  content creates version `n+1`, makes the new chunks searchable before archiving the old
+  version, and removes the old vectors. Deleting or replacing a document removes it from
+  PostgreSQL, ChromaDB and BM25; a unique phrase from the deleted document no longer
+  matches.
+- Text lives in PostgreSQL `kb_chunks`; Chroma `kb_chunks_v1` stores only chunk UUIDs and
+  metadata (`document_id`, `doc_version`, `heading_path`, `ordinal`, `source_path`). The
+  API rebuilds the in-process BM25 index from active chunks at startup and whenever Redis
+  publishes `kb_changed`.
+- Policy questions run an optional follow-up rewrite, dense top 20 and BM25 top 20 in
+  parallel, reciprocal-rank fusion (`k=60`), then keep up to 4 chunks. Answers below
+  `T_GROUND=0.50` become the canonical “I couldn't find a policy…” reply with an offer of
+  a human.
+- The model must answer with numbered `[n]` markers that map to retrieved chunks. The
+  `verify` node rejects missing or unknown citations, emits no invalid draft text, and
+  escalates as `low_confidence`; otherwise it streams the answer, then one `citation`
+  event per source (`{n, chunk_id, title, heading_path}`).
+- `GET /v1/kb/chunks/{chunk_id}` returns the chunk text, title and heading path for the
+  chat's citation drawer. Archived chunks are not exposed.
+- Phase 5 is the retrieval baseline without a cross-encoder; Phase 6 adds the reranker
+  (FR-15). The labelled-set results are recorded in `docs/evals/retrieval-report.md`
+  (recall@4 1.000, MRR 0.942, 11/11 unanswerable questions rejected).
 
 ## LLM gateway
 
@@ -127,9 +165,16 @@ free-tier key. The live suite is skipped by default.
 ```bash
 uv run pytest                      # everything, including integration if stores are up
 uv run pytest -m "not live and not integration"   # fast deterministic suite
-uv run pytest -m integration       # needs docker compose up
+uv run pytest -m integration       # needs docker compose up, seed and ingest
 uv run pytest -m live              # needs provider keys
 uv run ruff check . && uv run mypy src && uv run lint-imports
+```
+
+Integration tests that exercise retrieval expect the Northlane KB to be ingested first:
+
+```bash
+uv run python -m supportpilot.cli.seed --force
+uv run python -m supportpilot.cli.ingest
 ```
 
 Frontend checks:
@@ -142,7 +187,8 @@ npm run test:e2e                   # needs the API on :8000, seeded DB and local
 ```
 
 The E2E refund approval writes to the demo database; reseed with
-`uv run python -m supportpilot.cli.seed --force` before rerunning the suite.
+`uv run python -m supportpilot.cli.seed --force` (then re-run ingest) before rerunning
+the suite.
 
 ## Repository layout
 
@@ -165,6 +211,7 @@ docs/          ADRs, runbook, free-tier snapshot
 
 - `docs/free-tier-snapshot.md` — free-tier limits and model allow-list
 - `docs/spikes.md` — environment findings and dates
+- `docs/evals/retrieval-report.md` — labelled retrieval set, threshold calibration and baseline metrics
 - `docs/ADRs/` — architecture decision records
 - PRD: `SupportPilot PRD, Architecture and Build Guide v1.0` (kept outside the repo)
 

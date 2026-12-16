@@ -142,13 +142,15 @@ async def _clear_business_data(session: AsyncSession) -> None:
     """Delete in FK-safe order. Only demo/business data; policy rules are re-seeded."""
     for model in (
         ToolCall,
-        Confirmation,
-        AgentRun,
-        Escalation,
-        Message,
-        Conversation,
-        Ticket,
+        # Refunds reference confirmations and escalations reference runs; delete
+        # dependent rows before their parents.
         Refund,
+        Confirmation,
+        Escalation,
+        AgentRun,
+        Message,
+        Ticket,
+        Conversation,
         OrderItem,
         Order,
         Customer,

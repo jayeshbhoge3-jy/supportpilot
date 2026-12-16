@@ -117,4 +117,29 @@ test.describe("SupportPilot chat", () => {
     await expect(page.getByTestId("confirmation-card")).toHaveCount(0);
     await expect(page.getByTestId("composer")).toBeEnabled();
   });
+
+  test("opens a policy citation drawer from a superscript marker", async ({
+    page,
+  }) => {
+    await page.getByTestId("persona-maya").click();
+    await page.getByTestId("start-chat").click();
+
+    await page.getByTestId("composer").fill("What is your return window?");
+    await page.getByTestId("send-button").click();
+
+    const assistant = page.getByTestId("message-assistant").last();
+    await expect(assistant).toContainText("[1]");
+    const marker = assistant.getByTestId("citation-marker").first();
+    await expect(marker).toHaveText("[1]");
+    await marker.click();
+
+    const drawer = page.getByTestId("citation-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText("Return Window");
+    await expect(drawer).toContainText("30 days");
+    await expect(drawer).toContainText("version 1");
+
+    await page.getByTestId("citation-drawer-close").click();
+    await expect(drawer).toHaveCount(0);
+  });
 });

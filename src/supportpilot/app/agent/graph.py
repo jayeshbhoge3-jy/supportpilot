@@ -21,6 +21,7 @@ from supportpilot.app.agent.routing import (
     route_after_execute,
     route_after_sanitize,
     route_after_tool_agent,
+    route_after_verify,
 )
 from supportpilot.app.agent.state import AgentState
 
@@ -39,7 +40,9 @@ def build_graph(
         "confirm": nodes._confirm,
         "execute_write": nodes._execute_write,
         "decline": nodes._decline,
+        "retrieve": nodes._retrieve,
         "respond": nodes._respond,
+        "verify": nodes._verify,
         "escalate": nodes._escalate,
         "refuse": nodes._refuse,
     }
@@ -60,6 +63,7 @@ def build_graph(
         classify_router,
         {
             "tool_agent": "tool_agent",
+            "retrieve": "retrieve",
             "respond": "respond",
             "escalate": "escalate",
         },
@@ -90,7 +94,16 @@ def build_graph(
             "escalate": "escalate",
         },
     )
-    graph.add_edge("respond", END)
+    graph.add_edge("retrieve", "respond")
+    graph.add_edge("respond", "verify")
+    graph.add_conditional_edges(
+        "verify",
+        route_after_verify,
+        {
+            "end": END,
+            "escalate": "escalate",
+        },
+    )
     graph.add_edge("escalate", END)
     graph.add_edge("decline", END)
     graph.add_edge("refuse", END)

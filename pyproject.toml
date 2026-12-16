@@ -32,6 +32,7 @@ rag = [
   "chromadb>=1.0",
   "fastembed>=0.5",
   "rank-bm25>=0.2.2",
+  "pypdf>=5.1",
 ]
 guardrails = [
   "presidio-analyzer>=2.2",

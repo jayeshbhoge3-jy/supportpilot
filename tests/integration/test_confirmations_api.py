@@ -62,6 +62,8 @@ def clean_writes() -> Iterator[None]:
     for statement in CLEAN_STATEMENTS:
         execute(statement)
     yield
+    for statement in CLEAN_STATEMENTS:
+        execute(statement)
 
 
 def login(client: TestClient, persona: str = "maya") -> dict[str, str]:

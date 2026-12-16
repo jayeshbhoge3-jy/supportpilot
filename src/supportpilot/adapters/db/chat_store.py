@@ -271,7 +271,7 @@ class DbChatStore:
                         conversation_id=conversation_id,
                         role="assistant",
                         content_masked=outcome.assistant_text,
-                        citations=[],
+                        citations=list(outcome.citations),
                         run_id=run_id,
                     )
                 )

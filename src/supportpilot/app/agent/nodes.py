@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from supportpilot.app.agent.deps import GraphDeps
 from supportpilot.app.agent.events import (
     chunk_text,
+    citation_event,
     confirm_required_event,
     token_event,
     tool_end_event,
@@ -32,6 +33,7 @@ from supportpilot.app.agent.prompts import (
     load_prompt,
 )
 from supportpilot.app.agent.state import AgentState
+from supportpilot.app.retrieval.citations import validate_citations
 from supportpilot.app.security.sanitize import SanitizeError, mask_data, sanitize_text
 from supportpilot.app.tools.base import ToolConfirmation, ToolResult
 from supportpilot.domain.intents import Intent, Sentiment
@@ -45,6 +47,7 @@ from supportpilot.domain.llm import (
     Tier,
     ToolCallRequest,
 )
+from supportpilot.domain.retrieval import RetrievedChunk, evidence_block
 from supportpilot.logging import get_logger
 
 log = get_logger(__name__)
@@ -61,6 +64,10 @@ ESCALATION_MESSAGES = {
     "budget_exceeded": "I'm having trouble right now. A teammate will follow up.",
     "provider_outage": "I'm having trouble right now. A teammate will follow up.",
 }
+
+NOT_FOUND_MESSAGE = (
+    "I couldn't find a policy that answers that. I can connect you with a teammate if you'd like."
+)
 
 
 class Classification(BaseModel):
@@ -574,8 +581,108 @@ async def _decline(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# respond
+# retrieve / respond / verify
 # ---------------------------------------------------------------------------
+def _chunk_to_state(chunk: RetrievedChunk) -> dict[str, Any]:
+    return {
+        "chunk_id": str(chunk.chunk_id),
+        "document_id": str(chunk.document_id),
+        "title": chunk.title,
+        "heading_path": chunk.heading_path,
+        "source_path": chunk.source_path,
+        "ordinal": chunk.ordinal,
+        "text": chunk.text,
+        "score": chunk.score,
+        "fused_score": chunk.fused_score,
+        "dense_score": chunk.dense_score,
+        "keyword_score": chunk.keyword_score,
+        "doc_version": chunk.doc_version,
+    }
+
+
+def _chunk_from_state(payload: dict[str, Any]) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=uuid.UUID(str(payload["chunk_id"])),
+        document_id=uuid.UUID(str(payload["document_id"])),
+        title=str(payload.get("title", "")),
+        heading_path=str(payload.get("heading_path", "")),
+        source_path=str(payload.get("source_path", "")),
+        ordinal=int(payload.get("ordinal", 0)),
+        text=str(payload.get("text", "")),
+        score=float(payload.get("score", 0.0)),
+        fused_score=float(payload.get("fused_score", 0.0)),
+        dense_score=payload.get("dense_score"),
+        keyword_score=payload.get("keyword_score"),
+        doc_version=int(payload.get("doc_version", 1)),
+    )
+
+
+def _chunks_from_state(state: AgentState) -> list[RetrievedChunk]:
+    return [_chunk_from_state(item) for item in state.get("chunks") or []]
+
+
+async def _retrieve(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
+    if (budget := _budget_reason(state, deps)) is not None:
+        return {"escalation_reason": budget, "chunks": [], "draft": ""}
+    query = str(state.get("user_text", ""))
+    history = [
+        str(item.get("content", ""))
+        for item in state.get("history") or []
+        if item.get("role") == "user" and item.get("content")
+    ]
+    if deps.retriever is None:
+        return {
+            "chunks": [],
+            "retrieval": {
+                "query": query,
+                "used_query": query,
+                "rewritten": False,
+                "not_found": True,
+                "degraded": False,
+                "best_score": 0.0,
+                "dense_count": 0,
+                "keyword_count": 0,
+                "candidate_count": 0,
+                "rewrite_skipped": True,
+            },
+        }
+    try:
+        outcome = await deps.retriever.search(query, history=history)
+    except Exception:
+        log.exception("retrieval_failed", run_id=state.get("run_id"))
+        return {
+            "chunks": [],
+            "retrieval": {
+                "query": query,
+                "used_query": query,
+                "rewritten": False,
+                "not_found": True,
+                "degraded": True,
+                "best_score": 0.0,
+                "dense_count": 0,
+                "keyword_count": 0,
+                "candidate_count": 0,
+                "rewrite_skipped": True,
+                "error": "retrieval_error",
+            },
+        }
+    chunks = [_chunk_to_state(chunk) for chunk in outcome.hits]
+    retrieval = {
+        "query": outcome.query,
+        "used_query": outcome.used_query,
+        "rewritten": outcome.rewritten,
+        "not_found": outcome.not_found,
+        "degraded": outcome.degraded,
+        "best_score": outcome.best_score,
+        "dense_count": outcome.dense_count,
+        "keyword_count": outcome.keyword_count,
+        "candidate_count": outcome.candidate_count,
+        "rewrite_skipped": outcome.rewrite_skipped,
+        "sources": [chunk.source_path for chunk in outcome.hits],
+    }
+    return {"chunks": chunks, "retrieval": retrieval}
+
+
 def _fallback_answer(state: AgentState, *, outage: bool) -> str:
     if outage:
         return "I'm having trouble reaching the assistant right now. A teammate will follow up."
@@ -583,24 +690,41 @@ def _fallback_answer(state: AgentState, *, outage: bool) -> str:
     if intent == Intent.ORDER_STATUS.value:
         return "I can check that for you. What is your order number?"
     if intent == Intent.POLICY_QUESTION.value:
-        return "I couldn't verify that policy from here. I can pass this to a teammate."
+        return NOT_FOUND_MESSAGE
     return "I couldn't complete that. Please try again or ask for a teammate."
 
 
 async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
+    intent = state.get("intent")
+    policy_flow = intent == Intent.POLICY_QUESTION.value or bool(state.get("retrieval"))
+    chunks = _chunks_from_state(state)
+    retrieval = state.get("retrieval") or {}
+    not_found = policy_flow and (bool(retrieval.get("not_found")) or not chunks)
+
     if (budget := _budget_reason(state, deps)) is not None:
         message = ESCALATION_MESSAGES[budget]
+        if policy_flow:
+            # Policy answers are only streamed after verify accepts them.
+            return {"draft": "", "escalation_reason": budget}
         for chunk in chunk_text(message):
             token_event(chunk)
         return {"draft": message, "escalation_reason": budget}
 
+    if not_found:
+        # The canonical not-found reply is emitted by verify after its guard passes.
+        return {"draft": NOT_FOUND_MESSAGE, "citations": []}
+
+    prompt = load_prompt(RESPOND_PROMPT)
+    if policy_flow:
+        prompt = f"{prompt}\n\n{evidence_block(chunks)}"
+
     existing = _messages_from_state(state)
     if existing:
-        messages = [Msg(role="system", content=load_prompt(RESPOND_PROMPT))] + [
+        messages = [Msg(role="system", content=prompt)] + [
             message for message in existing if message.role != "system"
         ]
     else:
-        messages = _initial_messages(state, load_prompt(RESPOND_PROMPT))
+        messages = _initial_messages(state, prompt)
 
     pieces: list[str] = []
     failed = False
@@ -608,17 +732,23 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         async for delta in deps.llm.stream(Tier.AGENT, messages, run=_run_context(state)):
             if delta:
                 pieces.append(delta)
-                token_event(delta)
+                if not policy_flow:
+                    token_event(delta)
     except LLMError:
         failed = True
         log.info("respond_stream_failed", run_id=state.get("run_id"))
 
     if not pieces:
+        if policy_flow:
+            update: dict[str, Any] = {"draft": ""}
+            if failed:
+                update["escalation_reason"] = "provider_outage"
+            return update
         fallback = _fallback_answer(state, outage=failed)
         for chunk in chunk_text(fallback):
             pieces.append(chunk)
             token_event(chunk)
-        update: dict[str, Any] = {"draft": "".join(pieces)}
+        update = {"draft": "".join(pieces)}
         if failed:
             update["escalation_reason"] = "provider_outage"
         return update
@@ -629,14 +759,99 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     return update
 
 
+async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
+    draft = str(state.get("draft", ""))
+    if state.get("escalation_reason"):
+        return {
+            "verify": {
+                "passed": False,
+                "confidence": 0.0,
+                "reasons": [str(state.get("escalation_reason"))],
+            }
+        }
+
+    intent = state.get("intent")
+    policy_flow = intent == Intent.POLICY_QUESTION.value or bool(state.get("retrieval"))
+    if not policy_flow:
+        return {
+            "verify": {
+                "passed": True,
+                "confidence": float(state.get("confidence", 0.0)),
+                "reasons": [],
+                "citations": [],
+            }
+        }
+
+    chunks = _chunks_from_state(state)
+    retrieval = state.get("retrieval") or {}
+    if bool(retrieval.get("not_found")) or not chunks:
+        message = NOT_FOUND_MESSAGE
+        if draft.strip() != message:
+            draft = message
+        for chunk in chunk_text(message):
+            token_event(chunk)
+        return {
+            "draft": message,
+            "citations": [],
+            "verify": {
+                "passed": True,
+                "confidence": 0.0,
+                "reasons": ["not_found"],
+                "citations": [],
+            },
+        }
+
+    check = validate_citations(draft, chunks)
+    if not check.valid:
+        log.info(
+            "citation_check_failed",
+            run_id=state.get("run_id"),
+            reason=check.reason,
+            invalid=check.invalid_numbers,
+        )
+        return {
+            "verify": {
+                "passed": False,
+                "confidence": 0.0,
+                "reasons": [check.reason or "invalid_citation"],
+                "invalid_numbers": list(check.invalid_numbers),
+            },
+            "escalation_reason": "low_confidence",
+        }
+
+    for piece in chunk_text(draft):
+        token_event(piece)
+    citations: list[dict[str, Any]] = []
+    for citation in check.citations:
+        citations.append(citation.as_dict())
+        citation_event(
+            n=citation.n,
+            chunk_id=str(citation.chunk_id),
+            title=citation.title,
+            heading_path=citation.heading_path,
+        )
+    respect = state.get("confidence")
+    return {
+        "citations": citations,
+        "verify": {
+            "passed": True,
+            "confidence": float(retrieval.get("best_score", 0.0)),
+            "reasons": [],
+            "citations": list(check.cited_numbers),
+            "classifier_confidence": float(respect) if respect is not None else None,
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # escalate / refuse
 # ---------------------------------------------------------------------------
 async def _escalate(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     reason = state.get("escalation_reason") or "low_confidence"
     message = ESCALATION_MESSAGES.get(reason, ESCALATION_MESSAGES["low_confidence"])
-    for chunk in chunk_text(message):
-        token_event(chunk)
+    if state.get("draft") != message:
+        for chunk in chunk_text(message):
+            token_event(chunk)
     return {"draft": message, "escalation_reason": reason}
 
 
@@ -679,9 +894,44 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
             "tool_failures": merged.get("tool_failures", 0),
             "escalation_reason": merged.get("escalation_reason"),
         }
+    elif name == "retrieve":
+        retrieval = merged.get("retrieval") or {}
+        payload = {
+            "query": str(retrieval.get("query", ""))[:200],
+            "used_query": str(retrieval.get("used_query", ""))[:240],
+            "rewritten": retrieval.get("rewritten", False),
+            "not_found": retrieval.get("not_found", False),
+            "degraded": retrieval.get("degraded", False),
+            "best_score": retrieval.get("best_score", 0.0),
+            "dense_count": retrieval.get("dense_count", 0),
+            "keyword_count": retrieval.get("keyword_count", 0),
+            "candidate_count": retrieval.get("candidate_count", 0),
+            "chunks": [
+                {
+                    "chunk_id": item.get("chunk_id"),
+                    "title": item.get("title"),
+                    "heading_path": item.get("heading_path"),
+                    "source_path": item.get("source_path"),
+                    "score": item.get("score"),
+                    "fused_score": item.get("fused_score"),
+                }
+                for item in merged.get("chunks") or []
+            ],
+        }
     elif name == "respond":
         payload = {
             "chars": len(str(merged.get("draft", ""))),
+            "escalation_reason": merged.get("escalation_reason"),
+        }
+    elif name == "verify":
+        verify = merged.get("verify") or {}
+        payload = {
+            "passed": verify.get("passed"),
+            "confidence": verify.get("confidence", 0.0),
+            "reasons": list(verify.get("reasons") or []),
+            "citations": [
+                item.get("n") for item in merged.get("citations") or [] if isinstance(item, dict)
+            ],
             "escalation_reason": merged.get("escalation_reason"),
         }
     elif name == "confirm":

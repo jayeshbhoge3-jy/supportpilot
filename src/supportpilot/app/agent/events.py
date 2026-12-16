@@ -32,6 +32,22 @@ def tool_end_event(name: str, ok: bool) -> None:
     emit("tool_end", name=name, ok=ok)
 
 
+def citation_event(
+    *,
+    n: int,
+    chunk_id: str,
+    title: str,
+    heading_path: str,
+) -> None:
+    emit(
+        "citation",
+        n=n,
+        chunk_id=chunk_id,
+        title=title,
+        heading_path=heading_path,
+    )
+
+
 def confirm_required_event(
     *,
     confirmation_id: str,

@@ -9,10 +9,12 @@ import {
   createConversation,
   demoLogin,
   fetchPersonas,
+  getKbChunk,
   streamMessage,
 } from "@/lib/api";
 import type {
   Customer,
+  KbChunk,
   PendingConfirmation,
   Persona,
   SseEvent,
@@ -24,11 +26,19 @@ interface ToolChip {
   ok: boolean | null;
 }
 
+interface Citation {
+  n: number;
+  chunk_id: string;
+  title: string;
+  heading_path: string;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   tools: ToolChip[];
+  citations: Citation[];
   streaming: boolean;
 }
 
@@ -81,10 +91,16 @@ export default function Chat() {
   );
   const [deciding, setDeciding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
+  const [chunk, setChunk] = useState<KbChunk | null>(null);
+  const [chunkError, setChunkError] = useState<string | null>(null);
+  const [chunkLoading, setChunkLoading] = useState(false);
 
   const counter = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const drawerAbortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -108,12 +124,62 @@ export default function Chat() {
   }, [messages, handoff]);
 
   useEffect(() => {
-    return () => abortRef.current?.abort();
+    return () => {
+      abortRef.current?.abort();
+      drawerAbortRef.current?.abort();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!activeCitation) {
+      return;
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        drawerAbortRef.current?.abort();
+        setActiveCitation(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    drawerCloseRef.current?.focus();
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeCitation]);
 
   function nextId(prefix: string): string {
     counter.current += 1;
     return `${prefix}-${counter.current}`;
+  }
+
+  function openCitation(citation: Citation) {
+    if (!session) {
+      return;
+    }
+    drawerAbortRef.current?.abort();
+    const controller = new AbortController();
+    drawerAbortRef.current = controller;
+    setActiveCitation(citation);
+    setChunk(null);
+    setChunkError(null);
+    setChunkLoading(true);
+    getKbChunk(session.token, citation.chunk_id, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setChunk(data);
+          setChunkLoading(false);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          setChunkError(messageOf(cause));
+          setChunkLoading(false);
+        }
+      });
+  }
+
+  function closeCitation() {
+    drawerAbortRef.current?.abort();
+    drawerAbortRef.current = null;
+    setActiveCitation(null);
   }
 
   async function startChat(persona: Persona) {
@@ -134,6 +200,7 @@ export default function Chat() {
       setSelected(persona);
       setMessages([]);
       setInput("");
+      closeCitation();
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -194,6 +261,28 @@ export default function Chat() {
         expires_at: event.data.expires_at ?? "",
         assistantId,
       });
+    } else if (
+      event.event === "citation" &&
+      typeof event.data.n === "number" &&
+      event.data.chunk_id
+    ) {
+      const citation: Citation = {
+        n: event.data.n,
+        chunk_id: event.data.chunk_id,
+        title: event.data.title ?? "Policy source",
+        heading_path: event.data.heading_path ?? "",
+      };
+      setMessages((previous) =>
+        previous.map((message) => {
+          if (
+            message.id !== assistantId ||
+            message.citations.some((item) => item.n === citation.n)
+          ) {
+            return message;
+          }
+          return { ...message, citations: [...message.citations, citation] };
+        }),
+      );
     } else if (event.event === "handoff") {
       setHandoff(
         event.data.message ??
@@ -227,6 +316,7 @@ export default function Chat() {
       role: "user",
       content: trimmed,
       tools: [],
+      citations: [],
       streaming: false,
     };
     const assistantId = nextId("assistant");
@@ -235,6 +325,7 @@ export default function Chat() {
       role: "assistant",
       content: "",
       tools: [],
+      citations: [],
       streaming: true,
     };
 
@@ -243,6 +334,7 @@ export default function Chat() {
     setError(null);
     setHandoff(null);
     setConfirmation(null);
+    closeCitation();
     setStreaming(true);
 
     const controller = new AbortController();
@@ -344,6 +436,7 @@ export default function Chat() {
     setMessages([]);
     setHandoff(null);
     setConfirmation(null);
+    closeCitation();
     setDeciding(false);
     setError(null);
     setInput("");
@@ -351,6 +444,38 @@ export default function Chat() {
   }
 
   const suggestions = selected?.example_prompts ?? [];
+
+  function renderText(message: ChatMessage) {
+    if (message.citations.length === 0) {
+      return message.content;
+    }
+    const byNumber = new Map(
+      message.citations.map((citation) => [citation.n, citation]),
+    );
+    return message.content.split(/(\[\d+\])/g).map((part, index) => {
+      const match = /^\[(\d+)\]$/.exec(part);
+      if (!match) {
+        return part;
+      }
+      const citation = byNumber.get(Number(match[1]));
+      if (!citation) {
+        return part;
+      }
+      return (
+        <button
+          key={`${message.id}-citation-${index}`}
+          type="button"
+          className="citation-marker"
+          data-testid="citation-marker"
+          aria-label={`Open source ${citation.n}: ${citation.title}`}
+          title={`${citation.title} · ${citation.heading_path}`}
+          onClick={() => openCitation(citation)}
+        >
+          [{citation.n}]
+        </button>
+      );
+    });
+  }
 
   return (
     <div className="shell">
@@ -537,7 +662,7 @@ export default function Chat() {
                     </div>
                   ) : null}
                   {message.content ? (
-                    <p className="message-text">{message.content}</p>
+                    <p className="message-text">{renderText(message)}</p>
                   ) : message.streaming ? (
                     <span className="typing" aria-label="Agent is typing">
                       <span />
@@ -675,6 +800,58 @@ export default function Chat() {
           </section>
         )}
       </main>
+
+      {activeCitation ? (
+        <div
+          className="drawer-backdrop"
+          data-testid="citation-drawer"
+          onClick={closeCitation}
+        >
+          <aside
+            className="citation-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="citation-drawer-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="citation-drawer-head">
+              <p className="eyebrow">Source [{activeCitation.n}]</p>
+              <button
+                className="drawer-close"
+                type="button"
+                data-testid="citation-drawer-close"
+                aria-label="Close source"
+                ref={drawerCloseRef}
+                onClick={closeCitation}
+              >
+                ×
+              </button>
+            </div>
+            <h2 id="citation-drawer-title">
+              {chunk?.title ?? activeCitation.title}
+            </h2>
+            <p className="citation-path">
+              {chunk?.heading_path ?? activeCitation.heading_path}
+            </p>
+            {chunkLoading ? (
+              <p className="citation-loading" aria-live="polite">
+                Loading source…
+              </p>
+            ) : null}
+            {chunkError ? (
+              <div className="banner banner-error">{chunkError}</div>
+            ) : null}
+            {chunk ? (
+              <>
+                <p className="citation-text">{chunk.text}</p>
+                <p className="citation-meta">
+                  {chunk.source_path} · version {chunk.doc_version}
+                </p>
+              </>
+            ) : null}
+          </aside>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -10,7 +10,7 @@ from supportpilot.config import Settings
 
 CLASSIFY_PROMPT = "classify.v1.txt"
 AGENT_PROMPT = "agent.v1.txt"
-RESPOND_PROMPT = "respond.v1.txt"
+RESPOND_PROMPT = "respond.v2.txt"
 
 
 @cache
@@ -34,5 +34,13 @@ def config_fingerprint(settings: Settings) -> str:
         f"t_classify={settings.t_classify}",
         f"max_tool_iterations={settings.max_tool_iterations}",
         f"turn_time_budget_s={settings.turn_time_budget_s}",
+        f"t_ground={settings.t_ground}",
+        f"t_rrf_k={settings.t_rrf_k}",
+        f"dense_n={settings.dense_n}",
+        f"bm25_n={settings.bm25_n}",
+        f"final_k={settings.final_k}",
+        f"rerank_enabled={settings.rerank_enabled}",
+        f"rerank_model={settings.rerank_model}",
+        f"embed_model={settings.embed_model}",
     ]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]

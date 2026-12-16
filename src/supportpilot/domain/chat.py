@@ -82,6 +82,7 @@ class RunOutcome:
     latency_ms: int
     tier_models: dict[str, str] = field(default_factory=dict)
     assistant_text: str = ""
+    citations: tuple[dict[str, Any], ...] = ()
     escalation: EscalationRequest | None = None
 
 

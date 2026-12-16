@@ -45,6 +45,9 @@ export interface SseEvent {
     order_number?: string;
     amount?: string;
     expires_at?: string;
+    n?: number;
+    chunk_id?: string;
+    heading_path?: string;
   };
 }
 
@@ -55,6 +58,15 @@ export interface PendingConfirmation {
   order_number?: string;
   amount?: string;
   expires_at: string;
+}
+
+export interface KbChunk {
+  chunk_id: string;
+  title: string;
+  heading_path: string;
+  source_path: string;
+  text: string;
+  doc_version: number;
 }
 
 export class ApiError extends Error {
@@ -107,6 +119,17 @@ export async function createConversation(token: string): Promise<string> {
     headers: { Authorization: `Bearer ${token}` },
   });
   return conversation.id;
+}
+
+export function getKbChunk(
+  token: string,
+  chunkId: string,
+  signal?: AbortSignal,
+): Promise<KbChunk> {
+  return request<KbChunk>(`/v1/kb/chunks/${chunkId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
 }
 
 export async function streamMessage(

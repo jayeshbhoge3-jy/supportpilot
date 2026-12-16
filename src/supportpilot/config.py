@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     turn_time_budget_s: int = 25
     t_classify: float = 0.60
     t_conf: float = 0.65
-    t_ground: float = 0.15
+    t_ground: float = 0.50
     t_rrf_k: int = 60
     dense_n: int = 20
     bm25_n: int = 20

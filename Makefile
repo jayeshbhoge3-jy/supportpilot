@@ -9,12 +9,14 @@ help:
 	@echo "make migrate    alembic upgrade head"
 	@echo "make seed       seed demo customers, orders and policy rules"
 	@echo "make ingest     ingest kb/ into PostgreSQL + ChromaDB"
+	@echo "make reindex    rebuild the Chroma collection from PostgreSQL chunks"
 
 dev-setup:
-	uv sync --group dev
+	uv sync --group dev --extra rag
 	docker compose up -d
 	uv run alembic upgrade head
 	uv run python -m supportpilot.cli.seed
+	uv run python -m supportpilot.cli.ingest
 
 dev:
 	uv run python -m supportpilot.cli.serve --reload --port 8000

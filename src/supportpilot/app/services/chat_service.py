@@ -151,6 +151,9 @@ def _run_outcome(
         latency_ms=latency_ms,
         tier_models=dict(final_state.get("tier_models") or {}),
         assistant_text=str(final_state.get("draft", "")),
+        citations=tuple(
+            dict(item) for item in final_state.get("citations") or [] if isinstance(item, dict)
+        ),
         escalation=escalation,
     )
 
@@ -215,6 +218,8 @@ class ChatService:
             "tool_results": [],
             "tool_failures": 0,
             "tool_loop": False,
+            "chunks": [],
+            "retrieval": {},
             "draft": "",
             "citations": [],
             "pending_write": None,

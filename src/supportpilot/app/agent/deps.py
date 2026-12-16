@@ -14,6 +14,7 @@ from supportpilot.domain.policy import DEFAULT_POLICY, Policy
 from supportpilot.ports.chat import RunObserver
 from supportpilot.ports.confirmations import ConfirmationsStore
 from supportpilot.ports.llm import LLMGateway
+from supportpilot.ports.retrieval import Retriever
 
 
 class ToolContextFactory(Protocol):
@@ -36,3 +37,4 @@ class GraphDeps:
     tool_context_factory: ToolContextFactory
     confirmations: ConfirmationsStore | None = None
     policy: Policy = DEFAULT_POLICY
+    retriever: Retriever | None = None
