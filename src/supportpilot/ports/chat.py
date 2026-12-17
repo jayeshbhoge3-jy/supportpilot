@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, Protocol
 
 from supportpilot.domain.chat import (
+    ConversationUpdates,
     ConversationView,
     CustomerSummary,
     EscalationView,
@@ -34,6 +36,16 @@ class ChatStore(Protocol):
     async def get_conversation(
         self, customer_id: uuid.UUID, conversation_id: uuid.UUID
     ) -> ConversationView | None: ...
+
+    async def get_updates(
+        self,
+        customer_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        *,
+        since: datetime | None,
+    ) -> ConversationUpdates | None:
+        """Messages created after `since` for a conversation owned by the customer."""
+        ...
 
     async def start_turn(
         self,

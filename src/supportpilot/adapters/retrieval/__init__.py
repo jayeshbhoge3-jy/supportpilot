@@ -9,12 +9,14 @@ from supportpilot.adapters.retrieval.redis_kb import (
     RedisKbNotifier,
     listen_kb_changes,
 )
+from supportpilot.adapters.retrieval.reranker import FastEmbedReranker
 
 __all__ = [
     "KB_CHANGED_CHANNEL",
     "ChromaVectorIndex",
     "DbKbStore",
     "FastEmbedEmbedder",
+    "FastEmbedReranker",
     "InMemoryKeywordIndex",
     "RedisKbNotifier",
     "listen_kb_changes",

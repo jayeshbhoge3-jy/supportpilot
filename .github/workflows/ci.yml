@@ -52,6 +52,7 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://supportpilot:supportpilot@localhost:5432/supportpilot
       REDIS_URL: redis://localhost:6379/0
       CHROMA_URL: http://localhost:8000
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -64,3 +65,4 @@ jobs:
       - run: uv run python -m supportpilot.cli.seed
       - run: uv run python -m supportpilot.cli.ingest
       - run: uv run pytest -m "not live" --cov=supportpilot --cov-fail-under=80
+      - run: uv run python -m evals.rerank_ablation --no-write

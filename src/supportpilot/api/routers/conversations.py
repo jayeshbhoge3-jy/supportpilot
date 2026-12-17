@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Path, Query, Response, status
 from sse_starlette.sse import EventSourceResponse
 
-from supportpilot.api.deps import ChatServiceDep, PrincipalDep, StoreDep
+from supportpilot.api.deps import (
+    ChatServiceDep,
+    PrincipalDep,
+    RateLimiterDep,
+    SettingsDep,
+    StoreDep,
+    enforce_rate_limit,
+)
 from supportpilot.api.errors import Problem
 from supportpilot.api.schemas import (
     ConfirmationOut,
@@ -17,6 +25,7 @@ from supportpilot.api.schemas import (
     ConversationListItem,
     ConversationListOut,
     ConversationOut,
+    ConversationUpdatesOut,
     MessageOut,
     SendMessageRequest,
 )
@@ -105,6 +114,42 @@ async def get_conversation(
     if view is None:
         raise Problem(404, "Not found", type_slug="conversation-not-found")
     return _conversation(view)
+
+
+@router.get("/{conversation_id}/updates", response_model=ConversationUpdatesOut)
+async def get_conversation_updates(
+    conversation_id: Annotated[uuid.UUID, Path()],
+    principal: PrincipalDep,
+    store: StoreDep,
+    settings: SettingsDep,
+    limiter: RateLimiterDep,
+    since: Annotated[datetime | None, Query()] = None,
+) -> ConversationUpdatesOut:
+    """Poll for human replies after a handoff (PRD 6.5, 9.2)."""
+    await enforce_rate_limit(
+        limiter,
+        f"updates:{principal.customer_id}",
+        limit=settings.updates_rate_limit_per_min,
+    )
+    updates = await store.get_updates(principal.customer_id, conversation_id, since=since)
+    if updates is None:
+        raise Problem(404, "Not found", type_slug="conversation-not-found")
+    return ConversationUpdatesOut(
+        conversation_id=updates.conversation_id,
+        status=updates.status,
+        messages=[
+            MessageOut(
+                id=message.id,
+                role=message.role,
+                content=message.content,
+                citations=list(message.citations),
+                run_id=message.run_id,
+                created_at=message.created_at,
+            )
+            for message in updates.messages
+        ],
+        next_since=updates.next_since,
+    )
 
 
 @router.post("/{conversation_id}/messages")

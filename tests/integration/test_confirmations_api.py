@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from supportpilot.api.main import create_app
+from supportpilot.app.agent.nodes import ESCALATION_MESSAGES
 from supportpilot.config import Settings, get_settings
 
 pytestmark = pytest.mark.integration
@@ -340,9 +341,19 @@ def test_denied_eligibility_never_creates_a_card(client: TestClient) -> None:
         send(client, headers, conversation_id, "I want a refund for order NL-10044").text
     )
     assert all(name != "confirm_required" for name, _ in events)
-    assert "30-day return window" in token_text(events)
+    # PRD 6.5: a verdict with needs_human=true (outside the return window) escalates
+    # as refund_over_limit instead of a plain policy answer.
+    assert token_text(events) == ESCALATION_MESSAGES["refund_over_limit"]
+    handoffs = [data for name, data in events if name == "handoff"]
+    assert len(handoffs) == 1
+    assert handoffs[0]["message"] == ESCALATION_MESSAGES["refund_over_limit"]
     assert events[-1][0] == "done"
     assert refund_count("NL-10044") == 0
+    escalations = query(
+        "SELECT reason_code FROM escalations WHERE conversation_id = %s",
+        (conversation_id,),
+    )
+    assert escalations == [("refund_over_limit",)]
 
 
 def test_ticket_requires_confirmation_and_can_be_looked_up(client: TestClient) -> None:

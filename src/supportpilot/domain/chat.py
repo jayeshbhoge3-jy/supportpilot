@@ -50,6 +50,17 @@ class TurnStart:
     user_message_id: uuid.UUID
     history: tuple[MessageView, ...]
     started_at: datetime
+    recent_sentiments: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ConversationUpdates:
+    """Messages newer than the poll cursor plus the current conversation status."""
+
+    conversation_id: uuid.UUID
+    status: str
+    messages: tuple[MessageView, ...]
+    next_since: datetime
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,13 @@ class EscalationView:
     reason_code: str
     status: str
     created_at: datetime
+    conversation_id: uuid.UUID | None = None
+    run_id: uuid.UUID | None = None
+    summary: str = ""
+    assigned_admin: uuid.UUID | None = None
+    claimed_at: datetime | None = None
+    resolved_at: datetime | None = None
+    resolution_note: str | None = None
 
 
 @dataclass(frozen=True)

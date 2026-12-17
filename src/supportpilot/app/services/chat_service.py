@@ -92,24 +92,29 @@ def _history_for_model(history: tuple[MessageView, ...]) -> list[dict[str, str]]
 
 
 def _summary(state: AgentState, reason: str, run_id: uuid.UUID) -> str:
+    """Five-line masked handoff summary (PRD 6.5).
+
+    Generated only from masked state; the raw customer text never reaches the
+    escalation table.
+    """
     wanted = str(state.get("user_text", ""))[:240]
-    tools = sorted(
-        {str(item.get("name")) for item in state.get("tool_results") or [] if item.get("name")}
+    results = [item for item in state.get("tool_results") or [] if isinstance(item, dict)]
+    tools = sorted({str(item.get("name")) for item in results if item.get("name")})
+    orders = sorted({str(item.get("order_number")) for item in results if item.get("order_number")})
+    tickets = sorted(
+        {str(item.get("ticket_number")) for item in results if item.get("ticket_number")}
     )
-    orders = sorted(
-        {
-            str(item.get("order_number"))
-            for item in state.get("tool_results") or []
-            if item.get("order_number")
-        }
-    )
+    references = [
+        *(f"order {order}" for order in orders),
+        *(f"ticket {ticket}" for ticket in tickets),
+    ]
     return (
         f"Wanted: {wanted}\n"
         f"Agent: classified as {state.get('intent') or 'unknown'}; "
         f"tools used: {', '.join(tools) if tools else 'none'}\n"
-        f"Unresolved: {reason.replace('_', ' ')}\n"
-        f"Orders: {', '.join(orders) if orders else 'none'}\n"
-        f"Run: {run_id}"
+        f"Unresolved: {reason.replace('_', ' ')} (run {run_id})\n"
+        f"Orders/tickets: {', '.join(references) if references else 'none'}\n"
+        f"Reason: {reason}"
     )
 
 
@@ -213,6 +218,7 @@ class ChatService:
             "intent": "",
             "confidence": 0.0,
             "sentiment": "",
+            "previous_sentiments": list(started.recent_sentiments),
             "messages": [],
             "tool_iterations": 0,
             "tool_results": [],
@@ -225,6 +231,7 @@ class ChatService:
             "pending_write": None,
             "confirmation": None,
             "escalation_reason": None,
+            "escalation_message": None,
             "refused": False,
             "turn_started_at": time.monotonic(),
             "tier_models": {},
@@ -305,7 +312,9 @@ class ChatService:
                     "event": "handoff",
                     "data": {
                         "escalation_id": str(escalation_view.id),
-                        "message": ESCALATION_MESSAGES.get(
+                        "created_at": escalation_view.created_at.isoformat(),
+                        "message": str(final_state.get("escalation_message") or "")
+                        or ESCALATION_MESSAGES.get(
                             escalation_view.reason_code,
                             ESCALATION_MESSAGES["low_confidence"],
                         ),
@@ -430,7 +439,9 @@ class ChatService:
                 "event": "handoff",
                 "data": {
                     "escalation_id": str(escalation_view.id),
-                    "message": ESCALATION_MESSAGES.get(
+                    "created_at": escalation_view.created_at.isoformat(),
+                    "message": str(final_state.get("escalation_message") or "")
+                    or ESCALATION_MESSAGES.get(
                         escalation_view.reason_code,
                         ESCALATION_MESSAGES["low_confidence"],
                     ),

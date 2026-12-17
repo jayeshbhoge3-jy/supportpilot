@@ -89,6 +89,11 @@ def _mask_pii(raw: str) -> tuple[str, int]:
     return text, count
 
 
+def contains_pii(text: str) -> bool:
+    """True when a draft still carries an unmasked email, card, phone or token."""
+    return any(pattern.search(text) for pattern in (_CARD, _EMAIL, _JWT, _INTL_PHONE, _LOCAL_PHONE))
+
+
 def _normalise_for_flags(text: str) -> str:
     return re.sub(r"[^a-z0-9<>]+", " ", text.lower()).strip()
 

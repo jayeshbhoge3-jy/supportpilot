@@ -1,4 +1,4 @@
-.PHONY: help dev-setup dev web test test-all lint format migrate seed ingest reindex worker eval-smoke
+.PHONY: help dev-setup dev web test test-all lint format migrate seed ingest reindex worker eval-ablation eval-smoke
 
 help:
 	@echo "make dev-setup  install deps, start stores, migrate"
@@ -7,9 +7,11 @@ help:
 	@echo "make test       fast deterministic tests"
 	@echo "make lint       ruff + mypy + import-linter"
 	@echo "make migrate    alembic upgrade head"
-	@echo "make seed       seed demo customers, orders and policy rules"
+	@echo "make seed       seed demo customers, orders, policy rules and admin"
 	@echo "make ingest     ingest kb/ into PostgreSQL + ChromaDB"
 	@echo "make reindex    rebuild the Chroma collection from PostgreSQL chunks"
+	@echo "make eval-ablation  run the E1 rerank ablation (needs migrated, seeded, ingested stores)"
+	@echo "make eval-smoke     fast smoke test of the ablation harness"
 
 dev-setup:
 	uv sync --group dev --extra rag
@@ -55,6 +57,8 @@ ingest:
 reindex:
 	uv run python -m supportpilot.cli.reindex
 
+eval-ablation:
+	uv run python -m evals.rerank_ablation
+
 eval-smoke:
-	uv run python -m evals.run --suite deterministic
-	uv run python -m evals.run --suite smoke --compare evals/baseline.json
+	uv run pytest tests/unit/test_ablation.py -q

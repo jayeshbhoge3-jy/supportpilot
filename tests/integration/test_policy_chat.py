@@ -98,7 +98,7 @@ def test_policy_answer_streams_citations_and_persists_them(client: TestClient) -
     headers = login(client, "maya")
     conversation_id = new_conversation(client, headers)
 
-    response = send(client, headers, conversation_id, "What is your return window?")
+    response = send(client, headers, conversation_id, "How long is the return window?")
     events = parse_sse(response.text)
     names = [name for name, _ in events]
 
@@ -208,22 +208,45 @@ def test_unanswerable_policy_question_uses_canonical_not_found(
 
     assert names[0] == "run_started"
     assert names[-1] == "done"
-    assert "handoff" not in names
+    # Phase 6: an unanswered policy question escalates as low_confidence while the
+    # customer still sees the canonical not-found message and no invalid citations.
+    assert "handoff" in names
+    assert names.index("handoff") < names.index("done")
     assert "citation" not in names
     assert token_text(events) == NOT_FOUND_MESSAGE
     assert citation_data(events) == []
 
     run_id = uuid.UUID(dict(events)["done"]["run_id"])
     run = query("SELECT status, intent, escalated FROM agent_runs WHERE id = %s", (run_id,))
-    assert run == [("completed", "policy_question", False)]
+    assert run == [("escalated", "policy_question", True)]
     verify = query(
         "SELECT payload FROM agent_steps WHERE run_id = %s AND node = 'verify'",
         (run_id,),
     )
-    assert verify[0][0]["passed"] is True
+    assert verify[0][0]["passed"] is False
     assert verify[0][0]["reasons"] == ["not_found"]
+    assert verify[0][0]["escalation_reason"] == "low_confidence"
+
+    escalations = query(
+        "SELECT id, reason_code, status, summary FROM escalations WHERE run_id = %s",
+        (run_id,),
+    )
+    assert len(escalations) == 1
+    escalation_id, reason_code, escalation_status, summary = escalations[0]
+    assert (reason_code, escalation_status) == ("low_confidence", "open")
+    summary_lines = summary.splitlines()
+    assert len(summary_lines) == 5
+    assert summary_lines[0] == "Wanted: Do you offer pet insurance?"
+    assert summary_lines[2] == f"Unresolved: low confidence (run {run_id})"
+    assert summary_lines[4] == "Reason: low_confidence"
+
+    handoff = dict(events)["handoff"]
+    assert handoff["escalation_id"] == str(escalation_id)
+    assert handoff["message"] == NOT_FOUND_MESSAGE
+    assert handoff["created_at"]
 
     detail = client.get(f"/v1/conversations/{conversation_id}", headers=headers)
+    assert detail.json()["status"] == "escalated"
     assistant = detail.json()["messages"][-1]
     assert assistant["role"] == "assistant"
     assert assistant["content"] == NOT_FOUND_MESSAGE

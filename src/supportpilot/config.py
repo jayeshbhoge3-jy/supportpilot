@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     t_classify: float = 0.60
     t_conf: float = 0.65
     t_ground: float = 0.50
+    # Cross-encoder logits are unbounded; this is calibrated on the labelled set
+    # so all answerable questions pass and all unanswerable ones are rejected
+    # (docs/evals/rerank-ablation.md). Baseline scoring keeps T_GROUND.
+    t_ground_rerank: float = -6.5
     t_rrf_k: int = 60
     dense_n: int = 20
     bm25_n: int = 20
@@ -82,6 +86,8 @@ class Settings(BaseSettings):
     # --- limits and abuse control ---------------------------------------
     rate_limit_ip_per_min: int = 20
     rate_limit_customer_per_min: int = 10
+    updates_rate_limit_per_min: int = 30
+    admin_login_rate_limit_per_min: int = 5
     daily_token_budget: int = 200_000
     retention_days: int = 14
     max_message_chars: int = 2_000

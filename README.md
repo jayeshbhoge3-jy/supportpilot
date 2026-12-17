@@ -10,10 +10,10 @@ vectors + reranking) with citations; guardrails, traces and an evaluation gate r
 ## Status
 
 Built phase by phase from `SupportPilot PRD, Architecture and Build Guide v1.0`.
-Current phase: **Phase 5 — hybrid RAG with citations** (30-document Northlane KB in
-PostgreSQL + ChromaDB, FastEmbed dense retrieval fused with BM25 through RRF, a
-calibrated grounding threshold with a not-found fallback, verified numbered citations,
-and a citation drawer in the Next.js chat).
+Current phase: **Phase 6 — reranking and escalation** (FastEmbed cross-encoder behind
+`RERANK_ENABLED`, combined confidence gate, five-line masked handoff summaries and the
+white-box escalation queue, admin authentication, and customer polling for human
+replies).
 
 ## Stack
 
@@ -91,6 +91,8 @@ and a foreign resource returns `404` rather than revealing that it exists.
 - `POST /v1/conversations/{id}/messages` — one turn, streamed as SSE
 - `POST /v1/conversations/{id}/confirm` — approve or decline a pending write
 - `GET /v1/conversations/{id}` — messages plus run metadata and `pending_confirmation`
+- `GET /v1/conversations/{id}/updates?since=...` — poll for human replies after a
+  handoff (`since` is the handoff `created_at` cursor; 30 requests/minute per customer)
 
 The SSE stream emits `run_started`, `tool_start`, `tool_end`, `confirm_required`,
 `token`, optional `citation`, optional `handoff`, and exactly one terminal `done` or
@@ -108,6 +110,35 @@ expire after 15 minutes and are superseded by the next customer message. Refunds
 the policy auto-approval limit (or blocked by the human limit or daily cap) are stored
 as `pending_approval` and escalated; no refund or ticket row exists without an approved,
 recorded confirmation.
+
+## Escalation and handoff
+
+A turn is handed to a teammate with the reason codes
+`explicit_request`, `low_confidence`, `tool_failure`, `negative_sentiment` (two
+consecutive very-negative turns), `refund_over_limit`, `guardrail`, `budget_exceeded`
+and `provider_outage`. Policy answers are released only when the combined confidence
+`0.4·intent + 0.4·evidence + 0.2·verify` reaches `T_CONF=0.65`; hard triggers bypass
+that gate. Each escalation stores a five-line summary built from masked state only
+(wanted, agent actions, unresolved reason, order/ticket IDs, reason code), and the
+SSE `handoff` event carries `{escalation_id, created_at, message}`.
+
+- `POST /v1/admin/login` — email + Argon2id password → short-lived admin JWT
+  (`5/min/IP`). Demo credentials: `admin@supportpilot.demo` / `supportpilot-demo`
+  (seeded demo only).
+- `POST /v1/admin/logout` — stateless token drop, still verifies the token
+- `GET /v1/admin/escalations?status=open|claimed|resolved&limit=...` — queue listing
+- `POST /v1/admin/escalations/{id}/claim` — atomic `open → claimed`; a second claim
+  returns `409`
+- `POST /v1/admin/escalations/{id}/reply` — assigned admin only; persists a
+  `human_agent` message visible through customer polling
+- `POST /v1/admin/escalations/{id}/resolve` — assigned admin only, requires a
+  non-blank note, and reopens the conversation
+
+The queue is a row-locked state machine (`open → claimed → resolved`) and every
+transition writes an `audit_log` row. Admin routes return `403` for a valid customer
+token and `401` for a missing/invalid token; read-only admins can list but not write.
+The chat UI polls `/updates` every 5 seconds after a handoff and renders teammate
+replies with a "Teammate" label.
 
 ## Knowledge base and citations
 
@@ -132,18 +163,23 @@ uv run python -m supportpilot.cli.reindex  # make reindex
   API rebuilds the in-process BM25 index from active chunks at startup and whenever Redis
   publishes `kb_changed`.
 - Policy questions run an optional follow-up rewrite, dense top 20 and BM25 top 20 in
-  parallel, reciprocal-rank fusion (`k=60`), then keep up to 4 chunks. Answers below
-  `T_GROUND=0.50` become the canonical “I couldn't find a policy…” reply with an offer of
-  a human.
+  parallel, reciprocal-rank fusion (`k=60`), then cross-encoder rescoring of up to 20
+  candidates when `RERANK_ENABLED=true` (`Xenova/ms-marco-MiniLM-L-6-v2`, threshold
+  `T_GROUND_RERANK=-6.5`). With `RERANK_ENABLED=false` the same pipeline uses the
+  baseline score and `T_GROUND=0.50`; both keep up to 4 chunks.
 - The model must answer with numbered `[n]` markers that map to retrieved chunks. The
-  `verify` node rejects missing or unknown citations, emits no invalid draft text, and
-  escalates as `low_confidence`; otherwise it streams the answer, then one `citation`
-  event per source (`{n, chunk_id, title, heading_path}`).
+  `verify` node rejects missing or unknown citations, PII in output, unauthorised
+  promises and ungrounded replies, emits no invalid draft text, and escalates as
+  `low_confidence`; otherwise it streams the answer, then one `citation` event per
+  source (`{n, chunk_id, title, heading_path}`).
 - `GET /v1/kb/chunks/{chunk_id}` returns the chunk text, title and heading path for the
   chat's citation drawer. Archived chunks are not exposed.
-- Phase 5 is the retrieval baseline without a cross-encoder; Phase 6 adds the reranker
-  (FR-15). The labelled-set results are recorded in `docs/evals/retrieval-report.md`
-  (recall@4 1.000, MRR 0.942, 11/11 unanswerable questions rejected).
+- The toggle is config-only (`RERANK_ENABLED`): a configured-but-failing reranker falls
+  back to the baseline scorer and flags the retrieval outcome as degraded. Phase 5's
+  baseline report is `docs/evals/retrieval-report.md`; the E1 ablation (rerank off vs
+  on) is `docs/evals/rerank-ablation.md` and `evals/reports/E1_rerank.{json,md}`
+  (recall@4 1.000 in both modes, MRR 0.942 → 0.962, offline context precision@4
+  0.577 → 0.635, 11/11 unanswerable rejected in both).
 
 ## LLM gateway
 
@@ -170,6 +206,14 @@ uv run pytest -m live              # needs provider keys
 uv run ruff check . && uv run mypy src && uv run lint-imports
 ```
 
+Re-run the E1 reranking ablation (the only difference between the two modes is
+`RERANK_ENABLED`):
+
+```bash
+make eval-ablation                 # or: uv run python -m evals.rerank_ablation
+make eval-smoke                    # fast unit smoke test of the ablation harness
+```
+
 Integration tests that exercise retrieval expect the Northlane KB to be ingested first:
 
 ```bash
@@ -186,7 +230,8 @@ npm run build
 npm run test:e2e                   # needs the API on :8000, seeded DB and local Chrome
 ```
 
-The E2E refund approval writes to the demo database; reseed with
+The E2E suite writes to the demo database (refund approval, ticket creation and
+J4 escalation claim/reply); reseed with
 `uv run python -m supportpilot.cli.seed --force` (then re-run ingest) before rerunning
 the suite.
 
@@ -212,6 +257,7 @@ docs/          ADRs, runbook, free-tier snapshot
 - `docs/free-tier-snapshot.md` — free-tier limits and model allow-list
 - `docs/spikes.md` — environment findings and dates
 - `docs/evals/retrieval-report.md` — labelled retrieval set, threshold calibration and baseline metrics
+- `docs/evals/rerank-ablation.md` — E1 reranking ablation (rerank off vs on) and report
 - `docs/ADRs/` — architecture decision records
 - PRD: `SupportPilot PRD, Architecture and Build Guide v1.0` (kept outside the repo)
 

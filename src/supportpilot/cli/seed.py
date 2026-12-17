@@ -17,6 +17,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from supportpilot.adapters.db.models import (
+    AdminUser,
     AgentRun,
     AuditLog,
     Confirmation,
@@ -24,8 +25,6 @@ from supportpilot.adapters.db.models import (
     Customer,
     Escalation,
     IdempotencyKey,
-    KbChunk,
-    KbDocument,
     Message,
     Order,
     OrderItem,
@@ -36,11 +35,17 @@ from supportpilot.adapters.db.models import (
 )
 from supportpilot.adapters.db.session import create_engine, create_session_factory
 from supportpilot.app.personas import PERSONAS
+from supportpilot.app.security.passwords import hash_password
 from supportpilot.config import get_settings
 from supportpilot.domain.policy import POLICY_RULES
 
 SEED = 42
 NOW = datetime.now(UTC)
+
+# Demo admin credentials (documented in README; never used outside demo/CI).
+DEMO_ADMIN_EMAIL = "admin@supportpilot.demo"
+DEMO_ADMIN_PASSWORD = "supportpilot-demo"  # noqa: S105 - demo seed credential
+DEMO_ADMIN_NAME = "Northlane Admin"
 
 HERO_ORDERS: list[dict[str, Any]] = [
     {
@@ -147,6 +152,7 @@ async def _clear_business_data(session: AsyncSession) -> None:
         Refund,
         Confirmation,
         Escalation,
+        AdminUser,
         AgentRun,
         Message,
         Ticket,
@@ -156,16 +162,28 @@ async def _clear_business_data(session: AsyncSession) -> None:
         Customer,
         IdempotencyKey,
         AuditLog,
-        KbChunk,
-        KbDocument,
         PolicyRule,
     ):
+        # KB documents/chunks are managed by ingest/reindex and keep vector IDs in
+        # sync with ChromaDB, so a demo reseed leaves them intact.
         await session.execute(delete(model))
 
 
 async def _seed_policy(session: AsyncSession) -> None:
     for key, (value, description) in POLICY_RULES.items():
         session.add(PolicyRule(key=key, value=value, description=description))
+
+
+async def _seed_admin(session: AsyncSession) -> AdminUser:
+    """Seed the single demo admin account with an Argon2id password hash."""
+    admin = AdminUser(
+        email=DEMO_ADMIN_EMAIL,
+        password_hash=hash_password(DEMO_ADMIN_PASSWORD),
+        display_name=DEMO_ADMIN_NAME,
+        role="admin",
+    )
+    session.add(admin)
+    return admin
 
 
 async def _seed_personas(session: AsyncSession) -> dict[str, Customer]:
@@ -237,6 +255,7 @@ async def seed(force: bool = False) -> None:
                 await _clear_business_data(session)
 
             await _seed_policy(session)
+            await _seed_admin(session)
             customers = await _seed_personas(session)
             by_key = {key: customer for key, customer in customers.items()}
 
@@ -276,7 +295,7 @@ async def seed(force: bool = False) -> None:
             await session.flush()
             print(
                 f"Seeded {len(PERSONAS)} customers, {len(HERO_ORDERS) + 35} orders, "
-                f"{len(POLICY_RULES)} policy rules"
+                f"{len(POLICY_RULES)} policy rules, 1 admin user ({DEMO_ADMIN_EMAIL})"
             )
     finally:
         await engine.dispose()

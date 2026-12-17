@@ -175,7 +175,15 @@ async def test_valid_policy_answer_streams_tokens_and_citation_metadata() -> Non
     ]
     assert final["verify"]["passed"] is True
     assert final["verify"]["citations"] == [1]
-    assert final["verify"]["confidence"] == 0.85
+    assert final["verify"]["confidence"] == 0.9
+    assert final["verify"]["components"] == {
+        "c_intent": 0.9,
+        "c_evidence": 0.85,
+        "c_verify": 1.0,
+        "combined": 0.9,
+        "threshold": 0.65,
+        "passed": True,
+    }
     assert tokens(events) == answer
     assert citations(events) == [
         {
@@ -263,6 +271,10 @@ async def test_unknown_citation_number_escalates_without_leaking_draft_tokens() 
     assert verify_payload == {
         "passed": False,
         "confidence": 0.0,
+        "c_intent": None,
+        "c_evidence": None,
+        "c_verify": None,
+        "combined": None,
         "reasons": ["unknown_citation"],
         "citations": [],
         "escalation_reason": "low_confidence",
@@ -279,15 +291,23 @@ async def test_not_found_returns_canonical_message_without_calling_model() -> No
 
     assert final["draft"] == NOT_FOUND_MESSAGE
     assert final["citations"] == []
-    assert final["verify"]["passed"] is True
+    assert final["verify"]["passed"] is False
     assert final["verify"]["reasons"] == ["not_found"]
     assert "couldn't find a policy" in final["draft"].lower()
     assert "teammate" in final["draft"].lower()
     assert tokens(events) == NOT_FOUND_MESSAGE
     assert citations(events) == []
     assert [call.tier for call in llm.calls] == [Tier.ROUTER]
-    assert observer.steps == ["sanitize", "classify", "retrieve", "respond", "verify"]
-    assert final["escalation_reason"] is None
+    assert observer.steps == [
+        "sanitize",
+        "classify",
+        "retrieve",
+        "respond",
+        "verify",
+        "escalate",
+    ]
+    assert final["escalation_reason"] == "low_confidence"
+    assert final["escalation_message"] == NOT_FOUND_MESSAGE
 
 
 async def test_missing_retriever_or_retrieval_error_is_not_found() -> None:
@@ -298,7 +318,15 @@ async def test_missing_retriever_or_retrieval_error_is_not_found() -> None:
     assert final["draft"] == NOT_FOUND_MESSAGE
     assert final["citations"] == []
     assert tokens(events) == NOT_FOUND_MESSAGE
-    assert observer.steps == ["sanitize", "classify", "retrieve", "respond", "verify"]
+    assert observer.steps == [
+        "sanitize",
+        "classify",
+        "retrieve",
+        "respond",
+        "verify",
+        "escalate",
+    ]
+    assert final["escalation_reason"] == "low_confidence"
 
     llm2 = scripted_llm("ignored")
     failing = FakeRetriever(outcome(()), error=RuntimeError("db down"))

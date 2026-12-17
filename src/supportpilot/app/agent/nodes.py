@@ -17,6 +17,7 @@ from typing import Any, cast
 from langgraph.types import interrupt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from supportpilot.app.agent.confidence import combine, evidence_confidence
 from supportpilot.app.agent.deps import GraphDeps
 from supportpilot.app.agent.events import (
     chunk_text,
@@ -34,6 +35,7 @@ from supportpilot.app.agent.prompts import (
 )
 from supportpilot.app.agent.state import AgentState
 from supportpilot.app.retrieval.citations import validate_citations
+from supportpilot.app.security.output_guard import output_rule_violation
 from supportpilot.app.security.sanitize import SanitizeError, mask_data, sanitize_text
 from supportpilot.app.tools.base import ToolConfirmation, ToolResult
 from supportpilot.domain.intents import Intent, Sentiment
@@ -262,6 +264,11 @@ async def _classify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 
     intent = classification.intent
     reason: str | None = None
+    previous_sentiments = [str(value) for value in state.get("previous_sentiments") or [] if value]
+    very_negative_streak = (
+        classification.sentiment is Sentiment.VERY_NEGATIVE
+        and previous_sentiments[-1:] == [Sentiment.VERY_NEGATIVE.value]
+    )
     if flags:
         intent = Intent.UNSAFE
         reason = "guardrail"
@@ -269,6 +276,9 @@ async def _classify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         reason = "guardrail"
     elif intent is Intent.HUMAN_REQUEST:
         reason = "explicit_request"
+    elif very_negative_streak:
+        # PRD 6.5: two consecutive very-negative turns, evaluated before confidence.
+        reason = "negative_sentiment"
     elif classification.confidence < deps.settings.t_classify:
         reason = "low_confidence"
 
@@ -399,8 +409,12 @@ async def _tool_agent(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
             {
                 "name": call.name,
                 "ok": tool_result.ok,
+                "outcome": tool_result.outcome,
                 "reason": tool_result.reason,
+                "needs_human": bool(tool_result.data.get("needs_human")),
                 "order_number": call.arguments.get("order_number"),
+                "ticket_number": tool_result.data.get("ticket_number")
+                or call.arguments.get("ticket_number"),
             }
         )
         if tool_result.outcome == "error" or tool_result.reason in {
@@ -420,6 +434,10 @@ async def _tool_agent(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     }
     if pending_write is not None:
         return {**base, "pending_write": pending_write}
+    # PRD 6.5: verdict.needs_human (outside window, not delivered, over human
+    # limit or daily cap) escalates as refund_over_limit.
+    if any(bool(item.get("needs_human")) for item in tool_results):
+        return {**base, "escalation_reason": "refund_over_limit"}
     if failures >= 2:
         return {**base, "escalation_reason": "tool_failure"}
     if next_iteration >= deps.settings.max_tool_iterations:
@@ -548,8 +566,10 @@ async def _execute_write(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         {
             "name": call.name,
             "ok": tool_result.ok,
+            "outcome": tool_result.outcome,
             "reason": tool_result.reason,
             "order_number": tool_result.data.get("order_number") or args.get("order_number"),
+            "ticket_number": tool_result.data.get("ticket_number") or args.get("ticket_number"),
         }
     )
 
@@ -644,6 +664,9 @@ async def _retrieve(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
                 "keyword_count": 0,
                 "candidate_count": 0,
                 "rewrite_skipped": True,
+                "reranked": False,
+                "rerank_ms": None,
+                "ground_threshold": deps.settings.t_ground,
             },
         }
     try:
@@ -664,6 +687,9 @@ async def _retrieve(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
                 "candidate_count": 0,
                 "rewrite_skipped": True,
                 "error": "retrieval_error",
+                "reranked": False,
+                "rerank_ms": None,
+                "ground_threshold": deps.settings.t_ground,
             },
         }
     chunks = [_chunk_to_state(chunk) for chunk in outcome.hits]
@@ -678,6 +704,9 @@ async def _retrieve(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         "keyword_count": outcome.keyword_count,
         "candidate_count": outcome.candidate_count,
         "rewrite_skipped": outcome.rewrite_skipped,
+        "reranked": outcome.reranked,
+        "rerank_ms": outcome.rerank_ms,
+        "ground_threshold": outcome.ground_threshold,
         "sources": [chunk.source_path for chunk in outcome.hits],
     }
     return {"chunks": chunks, "retrieval": retrieval}
@@ -702,13 +731,8 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     not_found = policy_flow and (bool(retrieval.get("not_found")) or not chunks)
 
     if (budget := _budget_reason(state, deps)) is not None:
-        message = ESCALATION_MESSAGES[budget]
-        if policy_flow:
-            # Policy answers are only streamed after verify accepts them.
-            return {"draft": "", "escalation_reason": budget}
-        for chunk in chunk_text(message):
-            token_event(chunk)
-        return {"draft": message, "escalation_reason": budget}
+        # Verify refuses to send the draft; the escalate node emits the message.
+        return {"draft": "", "escalation_reason": budget}
 
     if not_found:
         # The canonical not-found reply is emitted by verify after its guard passes.
@@ -732,8 +756,6 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         async for delta in deps.llm.stream(Tier.AGENT, messages, run=_run_context(state)):
             if delta:
                 pieces.append(delta)
-                if not policy_flow:
-                    token_event(delta)
     except LLMError:
         failed = True
         log.info("respond_stream_failed", run_id=state.get("run_id"))
@@ -745,10 +767,7 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
                 update["escalation_reason"] = "provider_outage"
             return update
         fallback = _fallback_answer(state, outage=failed)
-        for chunk in chunk_text(fallback):
-            pieces.append(chunk)
-            token_event(chunk)
-        update = {"draft": "".join(pieces)}
+        update = {"draft": fallback}
         if failed:
             update["escalation_reason"] = "provider_outage"
         return update
@@ -760,6 +779,13 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 
 
 async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
+    """Gate the draft on the combined confidence before any token is sent.
+
+    Hard triggers already carry an escalation reason and never reach the gate.
+    Policy answers with valid citations and action answers are scored with
+    `0.4*c_intent + 0.4*c_evidence + 0.2*c_verify`; a score below `T_conf`
+    escalates instead of sending the draft (PRD 6.5).
+    """
     draft = str(state.get("draft", ""))
     if state.get("escalation_reason"):
         return {
@@ -772,74 +798,115 @@ async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 
     intent = state.get("intent")
     policy_flow = intent == Intent.POLICY_QUESTION.value or bool(state.get("retrieval"))
-    if not policy_flow:
-        return {
-            "verify": {
-                "passed": True,
-                "confidence": float(state.get("confidence", 0.0)),
-                "reasons": [],
-                "citations": [],
-            }
-        }
-
-    chunks = _chunks_from_state(state)
     retrieval = state.get("retrieval") or {}
-    if bool(retrieval.get("not_found")) or not chunks:
+    chunks = _chunks_from_state(state)
+    intent_confidence = float(state.get("confidence", 0.0))
+    tool_results = list(state.get("tool_results") or [])
+
+    if policy_flow and (bool(retrieval.get("not_found")) or not chunks):
+        # PRD 6.5: no evidence for a policy question is a low-confidence trigger.
+        # The deterministic not-found message is kept because FR-16 requires it.
         message = NOT_FOUND_MESSAGE
-        if draft.strip() != message:
-            draft = message
-        for chunk in chunk_text(message):
-            token_event(chunk)
+        breakdown = combine(
+            intent=intent_confidence,
+            evidence=0.0,
+            verify=1.0,
+            threshold=deps.settings.t_conf,
+        )
+        for piece in chunk_text(message):
+            token_event(piece)
         return {
             "draft": message,
             "citations": [],
+            "escalation_reason": "low_confidence",
+            "escalation_message": message,
             "verify": {
-                "passed": True,
-                "confidence": 0.0,
+                "passed": False,
+                "confidence": breakdown.combined,
                 "reasons": ["not_found"],
                 "citations": [],
+                "components": breakdown.as_dict(),
             },
         }
 
-    check = validate_citations(draft, chunks)
-    if not check.valid:
+    citations: list[dict[str, Any]] = []
+    cited_numbers: list[int] = []
+    check: Any = None
+    if policy_flow:
+        check = validate_citations(draft, chunks)
+        if not check.valid:
+            log.info(
+                "citation_check_failed",
+                run_id=state.get("run_id"),
+                reason=check.reason,
+                invalid=check.invalid_numbers,
+            )
+            return {
+                "verify": {
+                    "passed": False,
+                    "confidence": 0.0,
+                    "reasons": [check.reason or "invalid_citation"],
+                    "invalid_numbers": list(check.invalid_numbers),
+                },
+                "escalation_reason": "low_confidence",
+            }
+        citations = [citation.as_dict() for citation in check.citations]
+        cited_numbers = list(check.cited_numbers)
+
+    verify_component = 1.0
+    reasons: list[str] = []
+    violation = output_rule_violation(draft)
+    if violation is not None:
+        verify_component = 0.0
+        reasons.append(violation)
+
+    evidence = evidence_confidence(
+        retrieval,
+        policy_flow=policy_flow,
+        tool_results=tool_results,
+        rerank_ground=deps.settings.t_ground_rerank,
+    )
+    breakdown = combine(
+        intent=intent_confidence,
+        evidence=evidence,
+        verify=verify_component,
+        threshold=deps.settings.t_conf,
+    )
+    verify_payload: dict[str, Any] = {
+        "passed": breakdown.passed,
+        "confidence": breakdown.combined,
+        "reasons": reasons,
+        "components": breakdown.as_dict(),
+        "classifier_confidence": intent_confidence,
+    }
+    if policy_flow:
+        verify_payload["citations"] = cited_numbers
+
+    if not breakdown.passed:
         log.info(
-            "citation_check_failed",
+            "confidence_gate_failed",
             run_id=state.get("run_id"),
-            reason=check.reason,
-            invalid=check.invalid_numbers,
+            combined=breakdown.combined,
+            threshold=breakdown.threshold,
         )
         return {
-            "verify": {
-                "passed": False,
-                "confidence": 0.0,
-                "reasons": [check.reason or "invalid_citation"],
-                "invalid_numbers": list(check.invalid_numbers),
-            },
+            "verify": verify_payload,
             "escalation_reason": "low_confidence",
         }
 
     for piece in chunk_text(draft):
         token_event(piece)
-    citations: list[dict[str, Any]] = []
-    for citation in check.citations:
-        citations.append(citation.as_dict())
-        citation_event(
-            n=citation.n,
-            chunk_id=str(citation.chunk_id),
-            title=citation.title,
-            heading_path=citation.heading_path,
-        )
-    respect = state.get("confidence")
+    if policy_flow and check is not None:
+        for citation in check.citations:
+            citation_event(
+                n=citation.n,
+                chunk_id=str(citation.chunk_id),
+                title=citation.title,
+                heading_path=citation.heading_path,
+            )
     return {
         "citations": citations,
-        "verify": {
-            "passed": True,
-            "confidence": float(retrieval.get("best_score", 0.0)),
-            "reasons": [],
-            "citations": list(check.cited_numbers),
-            "classifier_confidence": float(respect) if respect is not None else None,
-        },
+        "verify": verify_payload,
     }
 
 
@@ -848,11 +915,17 @@ async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 async def _escalate(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     reason = state.get("escalation_reason") or "low_confidence"
-    message = ESCALATION_MESSAGES.get(reason, ESCALATION_MESSAGES["low_confidence"])
+    message = str(state.get("escalation_message") or "") or ESCALATION_MESSAGES.get(
+        reason, ESCALATION_MESSAGES["low_confidence"]
+    )
     if state.get("draft") != message:
         for chunk in chunk_text(message):
             token_event(chunk)
-    return {"draft": message, "escalation_reason": reason}
+    return {
+        "draft": message,
+        "escalation_reason": reason,
+        "escalation_message": message,
+    }
 
 
 async def _refuse(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
@@ -906,6 +979,9 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
             "dense_count": retrieval.get("dense_count", 0),
             "keyword_count": retrieval.get("keyword_count", 0),
             "candidate_count": retrieval.get("candidate_count", 0),
+            "reranked": retrieval.get("reranked", False),
+            "rerank_ms": retrieval.get("rerank_ms"),
+            "ground_threshold": retrieval.get("ground_threshold"),
             "chunks": [
                 {
                     "chunk_id": item.get("chunk_id"),
@@ -925,9 +1001,14 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
         }
     elif name == "verify":
         verify = merged.get("verify") or {}
+        components = verify.get("components") or {}
         payload = {
             "passed": verify.get("passed"),
             "confidence": verify.get("confidence", 0.0),
+            "c_intent": components.get("c_intent"),
+            "c_evidence": components.get("c_evidence"),
+            "c_verify": components.get("c_verify"),
+            "combined": components.get("combined"),
             "reasons": list(verify.get("reasons") or []),
             "citations": [
                 item.get("n") for item in merged.get("citations") or [] if isinstance(item, dict)

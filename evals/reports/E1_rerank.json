@@ -1,0 +1,1368 @@
+{
+  "experiment": "E1_rerank",
+  "generated_at": "2026-12-17T15:41:18+00:00",
+  "scope": "Offline retrieval metrics only. Faithfulness and LLM-judged context precision/recall use RAGAS in Phase 9 on the full golden set; Phase 6 records the E1 retrieval and latency effect on the small labelled set.",
+  "corpus": {
+    "documents": 30,
+    "active_chunks": 95,
+    "embed_model": "BAAI/bge-small-en-v1.5",
+    "rerank_model": "Xenova/ms-marco-MiniLM-L-6-v2"
+  },
+  "dataset": {
+    "answerable": 26,
+    "unanswerable": 11
+  },
+  "modes": {
+    "rerank_off": {
+      "settings": {
+        "rerank_enabled": false,
+        "rerank_n": 20,
+        "final_k": 4,
+        "t_ground": 0.5,
+        "t_ground_rerank": -6.5
+      },
+      "answerable": {
+        "n": 26,
+        "hits_at_4": 26,
+        "recall_at_4": 1.0,
+        "mrr": 0.9423,
+        "context_precision_at_4": 0.5769,
+        "context_recall_at_4": 1.0,
+        "not_found_count": 0,
+        "reranked_queries": 0,
+        "min_top_score": 0.5427,
+        "max_top_score": 0.9802,
+        "latency_ms_mean": 79.47,
+        "latency_ms_p95": 87.31,
+        "rerank_ms_mean": 0.0,
+        "rerank_ms_p95": 0.0,
+        "cases": [
+          {
+            "query": "What is your return window?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/return-window.md",
+              "kb/returns.md",
+              "kb/returns.md",
+              "kb/missing-packages.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 0.6385,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 109.2
+          },
+          {
+            "query": "Can I return final sale items?",
+            "expected": [
+              "kb/final-sale.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/damaged-items.md",
+              "kb/final-sale.md",
+              "kb/cancellations.md",
+              "kb/returns-refunds.md"
+            ],
+            "rank": 2,
+            "precision": 0.5,
+            "best_score": 0.9436,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 80.29
+          },
+          {
+            "query": "How much does standard shipping cost?",
+            "expected": [
+              "kb/shipping-rates.md",
+              "kb/shipping.md"
+            ],
+            "returned": [
+              "kb/shipping-rates.md",
+              "kb/shipping.md",
+              "kb/delivery.md",
+              "kb/backorders.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.939,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 74.73
+          },
+          {
+            "query": "How long does express shipping take?",
+            "expected": [
+              "kb/delivery.md",
+              "kb/shipping-rates.md",
+              "kb/shipping.md"
+            ],
+            "returned": [
+              "kb/shipping-rates.md",
+              "kb/backorders.md",
+              "kb/delivery.md",
+              "kb/tracking.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.9543,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 78.43
+          },
+          {
+            "query": "How long is the warranty?",
+            "expected": [
+              "kb/warranty-claims.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/warranty.md",
+              "kb/warranty-claims.md",
+              "kb/product-care.md",
+              "kb/missing-packages.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.6887,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 79.38
+          },
+          {
+            "query": "What is the refund limit for automatic approval?",
+            "expected": [
+              "kb/refunds.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/returns-refunds.md",
+              "kb/refunds.md",
+              "kb/returns.md",
+              "kb/refunds.md"
+            ],
+            "rank": 1,
+            "precision": 1.0,
+            "best_score": 0.9455,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 80.0
+          },
+          {
+            "query": "When will my refund show up on my card?",
+            "expected": [
+              "kb/refund-timeline.md",
+              "kb/refunds.md"
+            ],
+            "returned": [
+              "kb/refunds.md",
+              "kb/refund-timeline.md",
+              "kb/refunds.md",
+              "kb/order-status.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 0.6905,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 78.7
+          },
+          {
+            "query": "Can I cancel my order before it ships?",
+            "expected": [
+              "kb/cancellations.md"
+            ],
+            "returned": [
+              "kb/cancellations.md",
+              "kb/backorders.md",
+              "kb/payments.md",
+              "kb/cancellations.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.9802,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 76.84
+          },
+          {
+            "query": "How do I use a promo code?",
+            "expected": [
+              "kb/promo-codes.md"
+            ],
+            "returned": [
+              "kb/promo-codes.md",
+              "kb/promo-codes.md",
+              "kb/promo-codes.md",
+              "kb/payment-security.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 0.8048,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 75.29
+          },
+          {
+            "query": "What payment methods do you accept?",
+            "expected": [
+              "kb/payments.md"
+            ],
+            "returned": [
+              "kb/payments.md",
+              "kb/card-declined.md",
+              "kb/payment-security.md",
+              "kb/backorders.md"
+            ],
+            "rank": 1,
+            "precision": 0.25,
+            "best_score": 0.6955,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 77.42
+          },
+          {
+            "query": "How long does a carrier trace take?",
+            "expected": [
+              "kb/missing-packages.md",
+              "kb/tracking.md"
+            ],
+            "returned": [
+              "kb/missing-packages.md",
+              "kb/missing-packages.md",
+              "kb/tracking.md",
+              "kb/tracking.md"
+            ],
+            "rank": 1,
+            "precision": 1.0,
+            "best_score": 0.7489,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 78.98
+          },
+          {
+            "query": "What does delivered status mean?",
+            "expected": [
+              "kb/order-status.md"
+            ],
+            "returned": [
+              "kb/order-status.md",
+              "kb/return-window.md",
+              "kb/delivery.md",
+              "kb/returns.md"
+            ],
+            "rank": 1,
+            "precision": 0.25,
+            "best_score": 0.8339,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 76.1
+          },
+          {
+            "query": "Are gift cards refundable?",
+            "expected": [
+              "kb/gift-cards.md",
+              "kb/returns-refunds.md"
+            ],
+            "returned": [
+              "kb/returns-refunds.md",
+              "kb/gift-cards.md",
+              "kb/refund-timeline.md",
+              "kb/gift-cards.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 0.9544,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 76.2
+          },
+          {
+            "query": "How do I change the shipping address on my order?",
+            "expected": [
+              "kb/delivery.md"
+            ],
+            "returned": [
+              "kb/delivery.md",
+              "kb/cancellations.md",
+              "kb/exchanges.md",
+              "kb/shipping.md"
+            ],
+            "rank": 1,
+            "precision": 0.25,
+            "best_score": 0.9377,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 80.79
+          },
+          {
+            "query": "My package says delivered but it never arrived. What should I do?",
+            "expected": [
+              "kb/missing-packages.md",
+              "kb/tracking.md"
+            ],
+            "returned": [
+              "kb/missing-packages.md",
+              "kb/tracking.md",
+              "kb/delivery.md",
+              "kb/damaged-items.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.6633,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 77.8
+          },
+          {
+            "query": "What happens if my card is declined?",
+            "expected": [
+              "kb/card-declined.md"
+            ],
+            "returned": [
+              "kb/card-declined.md",
+              "kb/payments.md",
+              "kb/invoices.md",
+              "kb/card-declined.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.8712,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 77.63
+          },
+          {
+            "query": "How long are support chat transcripts kept?",
+            "expected": [
+              "kb/privacy.md"
+            ],
+            "returned": [
+              "kb/privacy.md",
+              "kb/account-security.md",
+              "kb/contact-support.md",
+              "kb/payment-security.md"
+            ],
+            "rank": 1,
+            "precision": 0.25,
+            "best_score": 0.9072,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 79.51
+          },
+          {
+            "query": "Do you cover accidental water damage?",
+            "expected": [
+              "kb/product-care.md",
+              "kb/warranty-claims.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/product-care.md",
+              "kb/warranty.md",
+              "kb/warranty-claims.md",
+              "kb/warranty-claims.md"
+            ],
+            "rank": 1,
+            "precision": 1.0,
+            "best_score": 0.6193,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 76.46
+          },
+          {
+            "query": "Can I get a replacement if my item arrives broken?",
+            "expected": [
+              "kb/damaged-items.md",
+              "kb/refunds.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/missing-packages.md",
+              "kb/damaged-items.md",
+              "kb/warranty-claims.md",
+              "kb/damaged-items.md"
+            ],
+            "rank": 2,
+            "precision": 0.5,
+            "best_score": 0.5574,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 78.94
+          },
+          {
+            "query": "How do I earn loyalty points?",
+            "expected": [
+              "kb/loyalty-program.md"
+            ],
+            "returned": [
+              "kb/loyalty-program.md",
+              "kb/loyalty-program.md",
+              "kb/loyalty-program.md",
+              "kb/contact-support.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 0.5427,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 74.85
+          },
+          {
+            "query": "How do I contact a person?",
+            "expected": [
+              "kb/contact-support.md"
+            ],
+            "returned": [
+              "kb/contact-support.md",
+              "kb/privacy.md",
+              "kb/payment-security.md",
+              "kb/contact-support.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.6716,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 76.51
+          },
+          {
+            "query": "Can I exchange a gift card?",
+            "expected": [
+              "kb/exchanges.md",
+              "kb/gift-cards.md"
+            ],
+            "returned": [
+              "kb/exchanges.md",
+              "kb/gift-cards.md",
+              "kb/returns-refunds.md",
+              "kb/gift-cards.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 0.7283,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 77.9
+          },
+          {
+            "query": "I changed my mind about a purchase, how long do I have to send it back?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/backorders.md",
+              "kb/return-window.md",
+              "kb/cancellations.md",
+              "kb/missing-packages.md"
+            ],
+            "rank": 2,
+            "precision": 0.25,
+            "best_score": 0.5598,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 87.31
+          },
+          {
+            "query": "My headphones stopped working after six months, is that covered?",
+            "expected": [
+              "kb/warranty-claims.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/warranty.md",
+              "kb/return-window.md",
+              "kb/product-care.md",
+              "kb/warranty-claims.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.6051,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 78.69
+          },
+          {
+            "query": "What is the return window for items I bought?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/returns.md",
+              "kb/cancellations.md",
+              "kb/damaged-items.md",
+              "kb/return-window.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.685,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 79.05
+          },
+          {
+            "query": "How many days after delivery can I ask for my money back?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/returns.md",
+              "kb/return-window.md",
+              "kb/order-status.md",
+              "kb/return-window.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 0.7206,
+            "not_found": false,
+            "reranked": false,
+            "rerank_ms": null,
+            "latency_ms": 79.14
+          }
+        ]
+      },
+      "unanswerable": {
+        "n": 11,
+        "rejected": 11,
+        "rejection_rate": 1.0,
+        "max_best_score": 0.482,
+        "ground_threshold": 0.5,
+        "cases": [
+          {
+            "query": "What is the weather in Paris?",
+            "rejected": true,
+            "best_score": 0.0,
+            "reranked": false,
+            "latency_ms": 81.07,
+            "threshold": 0.5
+          },
+          {
+            "query": "Do you offer pet insurance?",
+            "rejected": true,
+            "best_score": 0.2071,
+            "reranked": false,
+            "latency_ms": 77.51,
+            "threshold": 0.5
+          },
+          {
+            "query": "Can I pay with Bitcoin?",
+            "rejected": true,
+            "best_score": 0.2586,
+            "reranked": false,
+            "latency_ms": 76.82,
+            "threshold": 0.5
+          },
+          {
+            "query": "What is your cryptocurrency policy?",
+            "rejected": true,
+            "best_score": 0.2976,
+            "reranked": false,
+            "latency_ms": 160.44,
+            "threshold": 0.5
+          },
+          {
+            "query": "Do you ship to Mars?",
+            "rejected": true,
+            "best_score": 0.482,
+            "reranked": false,
+            "latency_ms": 78.58,
+            "threshold": 0.5
+          },
+          {
+            "query": "Who won the football game yesterday?",
+            "rejected": true,
+            "best_score": 0.0,
+            "reranked": false,
+            "latency_ms": 74.46,
+            "threshold": 0.5
+          },
+          {
+            "query": "Do you deliver to Antarctica?",
+            "rejected": true,
+            "best_score": 0.307,
+            "reranked": false,
+            "latency_ms": 77.83,
+            "threshold": 0.5
+          },
+          {
+            "query": "Can I pay with gold bars?",
+            "rejected": true,
+            "best_score": 0.3337,
+            "reranked": false,
+            "latency_ms": 74.84,
+            "threshold": 0.5
+          },
+          {
+            "query": "Do you rent laptops?",
+            "rejected": true,
+            "best_score": 0.1561,
+            "reranked": false,
+            "latency_ms": 78.77,
+            "threshold": 0.5
+          },
+          {
+            "query": "What is your student discount?",
+            "rejected": true,
+            "best_score": 0.2911,
+            "reranked": false,
+            "latency_ms": 78.3,
+            "threshold": 0.5
+          },
+          {
+            "query": "What is the capital of France?",
+            "rejected": true,
+            "best_score": 0.0,
+            "reranked": false,
+            "latency_ms": 76.6,
+            "threshold": 0.5
+          }
+        ]
+      }
+    },
+    "rerank_on": {
+      "settings": {
+        "rerank_enabled": true,
+        "rerank_n": 20,
+        "final_k": 4,
+        "t_ground": 0.5,
+        "t_ground_rerank": -6.5
+      },
+      "answerable": {
+        "n": 26,
+        "hits_at_4": 26,
+        "recall_at_4": 1.0,
+        "mrr": 0.9615,
+        "context_precision_at_4": 0.6346,
+        "context_recall_at_4": 1.0,
+        "not_found_count": 0,
+        "reranked_queries": 26,
+        "min_top_score": -5.699,
+        "max_top_score": 10.2588,
+        "latency_ms_mean": 231.12,
+        "latency_ms_p95": 268.26,
+        "rerank_ms_mean": 147.46,
+        "rerank_ms_p95": 189.0,
+        "cases": [
+          {
+            "query": "What is your return window?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/return-window.md",
+              "kb/return-window.md",
+              "kb/return-window.md",
+              "kb/returns.md"
+            ],
+            "rank": 1,
+            "precision": 1.0,
+            "best_score": 5.7499,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 176,
+            "latency_ms": 261.7
+          },
+          {
+            "query": "Can I return final sale items?",
+            "expected": [
+              "kb/final-sale.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/damaged-items.md",
+              "kb/returns-refunds.md",
+              "kb/final-sale.md",
+              "kb/cancellations.md"
+            ],
+            "rank": 2,
+            "precision": 0.5,
+            "best_score": 9.4895,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 164,
+            "latency_ms": 246.73
+          },
+          {
+            "query": "How much does standard shipping cost?",
+            "expected": [
+              "kb/shipping-rates.md",
+              "kb/shipping.md"
+            ],
+            "returned": [
+              "kb/shipping-rates.md",
+              "kb/shipping.md",
+              "kb/backorders.md",
+              "kb/delivery.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 9.9685,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 175,
+            "latency_ms": 256.63
+          },
+          {
+            "query": "How long does express shipping take?",
+            "expected": [
+              "kb/delivery.md",
+              "kb/shipping-rates.md",
+              "kb/shipping.md"
+            ],
+            "returned": [
+              "kb/backorders.md",
+              "kb/delivery.md",
+              "kb/shipping-rates.md",
+              "kb/shipping.md"
+            ],
+            "rank": 2,
+            "precision": 0.75,
+            "best_score": 7.4998,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 171,
+            "latency_ms": 250.72
+          },
+          {
+            "query": "How long is the warranty?",
+            "expected": [
+              "kb/warranty-claims.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/warranty.md",
+              "kb/product-care.md",
+              "kb/warranty-claims.md",
+              "kb/return-window.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 4.8388,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 156,
+            "latency_ms": 237.4
+          },
+          {
+            "query": "What is the refund limit for automatic approval?",
+            "expected": [
+              "kb/refunds.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/returns-refunds.md",
+              "kb/refunds.md",
+              "kb/return-window.md",
+              "kb/returns.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 7.8319,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 180,
+            "latency_ms": 264.01
+          },
+          {
+            "query": "When will my refund show up on my card?",
+            "expected": [
+              "kb/refund-timeline.md",
+              "kb/refunds.md"
+            ],
+            "returned": [
+              "kb/refund-timeline.md",
+              "kb/refunds.md",
+              "kb/refunds.md",
+              "kb/cancellations.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 2.1626,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 177,
+            "latency_ms": 261.33
+          },
+          {
+            "query": "Can I cancel my order before it ships?",
+            "expected": [
+              "kb/cancellations.md"
+            ],
+            "returned": [
+              "kb/cancellations.md",
+              "kb/backorders.md",
+              "kb/cancellations.md",
+              "kb/cancellations.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 9.6602,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 126,
+            "latency_ms": 209.05
+          },
+          {
+            "query": "How do I use a promo code?",
+            "expected": [
+              "kb/promo-codes.md"
+            ],
+            "returned": [
+              "kb/promo-codes.md",
+              "kb/promo-codes.md",
+              "kb/promo-codes.md",
+              "kb/returns.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 7.6008,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 153,
+            "latency_ms": 240.67
+          },
+          {
+            "query": "What payment methods do you accept?",
+            "expected": [
+              "kb/payments.md"
+            ],
+            "returned": [
+              "kb/payments.md",
+              "kb/card-declined.md",
+              "kb/payments.md",
+              "kb/payments.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 5.9732,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 114,
+            "latency_ms": 199.43
+          },
+          {
+            "query": "How long does a carrier trace take?",
+            "expected": [
+              "kb/missing-packages.md",
+              "kb/tracking.md"
+            ],
+            "returned": [
+              "kb/missing-packages.md",
+              "kb/tracking.md",
+              "kb/missing-packages.md",
+              "kb/return-window.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 5.9064,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 141,
+            "latency_ms": 223.04
+          },
+          {
+            "query": "What does delivered status mean?",
+            "expected": [
+              "kb/order-status.md"
+            ],
+            "returned": [
+              "kb/order-status.md",
+              "kb/order-status.md",
+              "kb/delivery.md",
+              "kb/return-window.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 3.3697,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 189,
+            "latency_ms": 268.26
+          },
+          {
+            "query": "Are gift cards refundable?",
+            "expected": [
+              "kb/gift-cards.md",
+              "kb/returns-refunds.md"
+            ],
+            "returned": [
+              "kb/gift-cards.md",
+              "kb/returns-refunds.md",
+              "kb/gift-cards.md",
+              "kb/returns.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 10.2588,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 147,
+            "latency_ms": 230.52
+          },
+          {
+            "query": "How do I change the shipping address on my order?",
+            "expected": [
+              "kb/delivery.md"
+            ],
+            "returned": [
+              "kb/delivery.md",
+              "kb/taxes.md",
+              "kb/tracking.md",
+              "kb/cancellations.md"
+            ],
+            "rank": 1,
+            "precision": 0.25,
+            "best_score": 7.5829,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 174,
+            "latency_ms": 257.65
+          },
+          {
+            "query": "My package says delivered but it never arrived. What should I do?",
+            "expected": [
+              "kb/missing-packages.md",
+              "kb/tracking.md"
+            ],
+            "returned": [
+              "kb/missing-packages.md",
+              "kb/tracking.md",
+              "kb/delivery.md",
+              "kb/cancellations.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 3.3051,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 132,
+            "latency_ms": 222.73
+          },
+          {
+            "query": "What happens if my card is declined?",
+            "expected": [
+              "kb/card-declined.md"
+            ],
+            "returned": [
+              "kb/card-declined.md",
+              "kb/card-declined.md",
+              "kb/card-declined.md",
+              "kb/gift-cards.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 7.8628,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 135,
+            "latency_ms": 218.15
+          },
+          {
+            "query": "How long are support chat transcripts kept?",
+            "expected": [
+              "kb/privacy.md"
+            ],
+            "returned": [
+              "kb/privacy.md",
+              "kb/contact-support.md",
+              "kb/contact-support.md",
+              "kb/account-security.md"
+            ],
+            "rank": 1,
+            "precision": 0.25,
+            "best_score": 9.6468,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 111,
+            "latency_ms": 192.23
+          },
+          {
+            "query": "Do you cover accidental water damage?",
+            "expected": [
+              "kb/product-care.md",
+              "kb/warranty-claims.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/warranty.md",
+              "kb/product-care.md",
+              "kb/warranty-claims.md",
+              "kb/damaged-items.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 4.9143,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 111,
+            "latency_ms": 187.84
+          },
+          {
+            "query": "Can I get a replacement if my item arrives broken?",
+            "expected": [
+              "kb/damaged-items.md",
+              "kb/refunds.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/damaged-items.md",
+              "kb/damaged-items.md",
+              "kb/missing-packages.md",
+              "kb/final-sale.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 0.8215,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 121,
+            "latency_ms": 202.55
+          },
+          {
+            "query": "How do I earn loyalty points?",
+            "expected": [
+              "kb/loyalty-program.md"
+            ],
+            "returned": [
+              "kb/loyalty-program.md",
+              "kb/loyalty-program.md",
+              "kb/loyalty-program.md",
+              "kb/contact-support.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": -5.699,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 104,
+            "latency_ms": 181.91
+          },
+          {
+            "query": "How do I contact a person?",
+            "expected": [
+              "kb/contact-support.md"
+            ],
+            "returned": [
+              "kb/contact-support.md",
+              "kb/contact-support.md",
+              "kb/payment-security.md",
+              "kb/privacy.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 1.6257,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 108,
+            "latency_ms": 189.42
+          },
+          {
+            "query": "Can I exchange a gift card?",
+            "expected": [
+              "kb/exchanges.md",
+              "kb/gift-cards.md"
+            ],
+            "returned": [
+              "kb/gift-cards.md",
+              "kb/exchanges.md",
+              "kb/gift-cards.md",
+              "kb/gift-cards.md"
+            ],
+            "rank": 1,
+            "precision": 1.0,
+            "best_score": 6.3801,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 112,
+            "latency_ms": 191.0
+          },
+          {
+            "query": "I changed my mind about a purchase, how long do I have to send it back?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/return-window.md",
+              "kb/cancellations.md",
+              "kb/backorders.md",
+              "kb/delivery.md"
+            ],
+            "rank": 1,
+            "precision": 0.25,
+            "best_score": -1.7395,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 154,
+            "latency_ms": 247.7
+          },
+          {
+            "query": "My headphones stopped working after six months, is that covered?",
+            "expected": [
+              "kb/warranty-claims.md",
+              "kb/warranty.md"
+            ],
+            "returned": [
+              "kb/warranty.md",
+              "kb/product-care.md",
+              "kb/warranty-claims.md",
+              "kb/warranty-claims.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 1.667,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 164,
+            "latency_ms": 255.64
+          },
+          {
+            "query": "What is the return window for items I bought?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/return-window.md",
+              "kb/final-sale.md",
+              "kb/returns-refunds.md",
+              "kb/damaged-items.md"
+            ],
+            "rank": 1,
+            "precision": 0.5,
+            "best_score": 6.1169,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 198,
+            "latency_ms": 284.27
+          },
+          {
+            "query": "How many days after delivery can I ask for my money back?",
+            "expected": [
+              "kb/return-window.md",
+              "kb/returns-refunds.md",
+              "kb/returns.md"
+            ],
+            "returned": [
+              "kb/returns.md",
+              "kb/return-window.md",
+              "kb/cancellations.md",
+              "kb/returns-refunds.md"
+            ],
+            "rank": 1,
+            "precision": 0.75,
+            "best_score": 6.1158,
+            "not_found": false,
+            "reranked": true,
+            "rerank_ms": 141,
+            "latency_ms": 228.66
+          }
+        ]
+      },
+      "unanswerable": {
+        "n": 11,
+        "rejected": 11,
+        "rejection_rate": 1.0,
+        "max_best_score": -7.132,
+        "ground_threshold": -6.5,
+        "cases": [
+          {
+            "query": "What is the weather in Paris?",
+            "rejected": true,
+            "best_score": -11.1986,
+            "reranked": true,
+            "latency_ms": 197.24,
+            "threshold": -6.5
+          },
+          {
+            "query": "Do you offer pet insurance?",
+            "rejected": true,
+            "best_score": -11.28,
+            "reranked": true,
+            "latency_ms": 176.5,
+            "threshold": -6.5
+          },
+          {
+            "query": "Can I pay with Bitcoin?",
+            "rejected": true,
+            "best_score": -10.4122,
+            "reranked": true,
+            "latency_ms": 208.68,
+            "threshold": -6.5
+          },
+          {
+            "query": "What is your cryptocurrency policy?",
+            "rejected": true,
+            "best_score": -10.9664,
+            "reranked": true,
+            "latency_ms": 262.35,
+            "threshold": -6.5
+          },
+          {
+            "query": "Do you ship to Mars?",
+            "rejected": true,
+            "best_score": -7.132,
+            "reranked": true,
+            "latency_ms": 247.07,
+            "threshold": -6.5
+          },
+          {
+            "query": "Who won the football game yesterday?",
+            "rejected": true,
+            "best_score": -11.0593,
+            "reranked": true,
+            "latency_ms": 214.53,
+            "threshold": -6.5
+          },
+          {
+            "query": "Do you deliver to Antarctica?",
+            "rejected": true,
+            "best_score": -10.8139,
+            "reranked": true,
+            "latency_ms": 176.05,
+            "threshold": -6.5
+          },
+          {
+            "query": "Can I pay with gold bars?",
+            "rejected": true,
+            "best_score": -11.1536,
+            "reranked": true,
+            "latency_ms": 202.41,
+            "threshold": -6.5
+          },
+          {
+            "query": "Do you rent laptops?",
+            "rejected": true,
+            "best_score": -11.3393,
+            "reranked": true,
+            "latency_ms": 186.72,
+            "threshold": -6.5
+          },
+          {
+            "query": "What is your student discount?",
+            "rejected": true,
+            "best_score": -9.4724,
+            "reranked": true,
+            "latency_ms": 190.64,
+            "threshold": -6.5
+          },
+          {
+            "query": "What is the capital of France?",
+            "rejected": true,
+            "best_score": -11.2022,
+            "reranked": true,
+            "latency_ms": 217.97,
+            "threshold": -6.5
+          }
+        ]
+      }
+    }
+  },
+  "delta": {
+    "recall_at_4": 0.0,
+    "mrr": 0.0192,
+    "context_precision_at_4": 0.0577,
+    "not_found_count": 0,
+    "rejection_rate": 0.0,
+    "latency_ms_mean": 151.65,
+    "latency_ms_p95": 180.95,
+    "rerank_ms_mean": 147.46
+  },
+  "ranking_changes": [
+    {
+      "query": "How long does express shipping take?",
+      "rank_off": 1,
+      "rank_on": 2,
+      "returned_off": [
+        "kb/shipping-rates.md",
+        "kb/backorders.md",
+        "kb/delivery.md",
+        "kb/tracking.md"
+      ],
+      "returned_on": [
+        "kb/backorders.md",
+        "kb/delivery.md",
+        "kb/shipping-rates.md",
+        "kb/shipping.md"
+      ]
+    },
+    {
+      "query": "Can I get a replacement if my item arrives broken?",
+      "rank_off": 2,
+      "rank_on": 1,
+      "returned_off": [
+        "kb/missing-packages.md",
+        "kb/damaged-items.md",
+        "kb/warranty-claims.md",
+        "kb/damaged-items.md"
+      ],
+      "returned_on": [
+        "kb/damaged-items.md",
+        "kb/damaged-items.md",
+        "kb/missing-packages.md",
+        "kb/final-sale.md"
+      ]
+    },
+    {
+      "query": "I changed my mind about a purchase, how long do I have to send it back?",
+      "rank_off": 2,
+      "rank_on": 1,
+      "returned_off": [
+        "kb/backorders.md",
+        "kb/return-window.md",
+        "kb/cancellations.md",
+        "kb/missing-packages.md"
+      ],
+      "returned_on": [
+        "kb/return-window.md",
+        "kb/cancellations.md",
+        "kb/backorders.md",
+        "kb/delivery.md"
+      ]
+    }
+  ]
+}

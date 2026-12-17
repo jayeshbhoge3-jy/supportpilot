@@ -24,6 +24,7 @@ from supportpilot.adapters.db.models import (
 from supportpilot.adapters.db.repositories import ConversationsRepo, CustomersRepo
 from supportpilot.domain.chat import (
     ConversationClosedError,
+    ConversationUpdates,
     ConversationView,
     CustomerSummary,
     EscalationView,
@@ -197,6 +198,41 @@ class DbChatStore:
                 pending_confirmation=_confirmation_view(pending) if pending is not None else None,
             )
 
+    async def get_updates(
+        self,
+        customer_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        *,
+        since: datetime | None,
+    ) -> ConversationUpdates | None:
+        async with self._factory() as session:
+            conversation = await ConversationsRepo(session).get_owned(conversation_id, customer_id)
+            if conversation is None:
+                return None
+            cursor = (
+                (since if since.tzinfo is not None else since.replace(tzinfo=UTC))
+                if since is not None
+                else None
+            )
+            stmt = select(Message).where(Message.conversation_id == conversation_id)
+            if cursor is not None:
+                stmt = stmt.where(Message.created_at > cursor)
+            stmt = stmt.order_by(Message.created_at, Message.id)
+            rows = list((await session.execute(stmt)).scalars())
+            if rows:
+                latest = rows[-1].created_at
+                next_since = latest if latest.tzinfo is not None else latest.replace(tzinfo=UTC)
+            elif cursor is not None:
+                next_since = cursor
+            else:
+                next_since = datetime.now(UTC)
+            return ConversationUpdates(
+                conversation_id=conversation_id,
+                status=conversation.status,
+                messages=tuple(_message_view(message) for message in rows),
+                next_since=next_since,
+            )
+
     async def start_turn(
         self,
         customer_id: uuid.UUID,
@@ -229,6 +265,20 @@ class DbChatStore:
             history = list((await session.execute(history_stmt)).scalars())
             history.reverse()
 
+            sentiment_stmt = (
+                select(AgentRun.sentiment)
+                .where(
+                    AgentRun.conversation_id == conversation_id,
+                    AgentRun.sentiment.is_not(None),
+                )
+                .order_by(AgentRun.started_at.desc())
+                .limit(2)
+            )
+            recent_sentiments = tuple(
+                str(value)
+                for value in reversed(list((await session.execute(sentiment_stmt)).scalars()))
+            )
+
             user_message = Message(
                 conversation_id=conversation_id,
                 role="user",
@@ -249,6 +299,7 @@ class DbChatStore:
                 user_message_id=user_message.id,
                 history=tuple(_message_view(message) for message in history),
                 started_at=run.started_at,
+                recent_sentiments=recent_sentiments,
             )
 
     async def finish_run(
@@ -311,6 +362,9 @@ class DbChatStore:
                     reason_code=escalation.reason_code,
                     status=escalation.status,
                     created_at=escalation.created_at or now,
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    summary=escalation.summary,
                 )
 
             return escalation_view

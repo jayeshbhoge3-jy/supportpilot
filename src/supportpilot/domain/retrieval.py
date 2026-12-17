@@ -141,6 +141,9 @@ class RetrievalOutcome:
     keyword_count: int
     candidate_count: int
     rewrite_skipped: bool = True
+    reranked: bool = False
+    rerank_ms: int | None = None
+    ground_threshold: float = 0.5
 
 
 @dataclass(frozen=True)

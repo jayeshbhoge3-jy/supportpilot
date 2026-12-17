@@ -14,11 +14,13 @@ from collections.abc import AsyncIterator
 import pytest
 import pytest_asyncio
 
+from evals.datasets import LABELLED, UNANSWERABLE
 from supportpilot.adapters.db.session import create_engine, create_session_factory
 from supportpilot.adapters.retrieval import (
     ChromaVectorIndex,
     DbKbStore,
     FastEmbedEmbedder,
+    FastEmbedReranker,
     InMemoryKeywordIndex,
 )
 from supportpilot.app.retrieval import HybridRetrievalService
@@ -27,82 +29,6 @@ from supportpilot.config import Settings, get_settings
 from supportpilot.domain.retrieval import RetrievalOutcome
 
 pytestmark = pytest.mark.integration
-
-LABELLED: list[tuple[str, set[str]]] = [
-    (
-        "What is your return window?",
-        {"kb/returns.md", "kb/return-window.md", "kb/returns-refunds.md"},
-    ),
-    (
-        "Can I return final sale items?",
-        {"kb/final-sale.md", "kb/returns.md", "kb/returns-refunds.md"},
-    ),
-    ("How much does standard shipping cost?", {"kb/shipping.md", "kb/shipping-rates.md"}),
-    (
-        "How long does express shipping take?",
-        {"kb/shipping.md", "kb/shipping-rates.md", "kb/delivery.md"},
-    ),
-    ("How long is the warranty?", {"kb/warranty.md", "kb/warranty-claims.md"}),
-    (
-        "What is the refund limit for automatic approval?",
-        {"kb/refunds.md", "kb/returns.md", "kb/returns-refunds.md"},
-    ),
-    ("When will my refund show up on my card?", {"kb/refunds.md", "kb/refund-timeline.md"}),
-    ("Can I cancel my order before it ships?", {"kb/cancellations.md"}),
-    ("How do I use a promo code?", {"kb/promo-codes.md"}),
-    ("What payment methods do you accept?", {"kb/payments.md"}),
-    ("How long does a carrier trace take?", {"kb/tracking.md", "kb/missing-packages.md"}),
-    ("What does delivered status mean?", {"kb/order-status.md"}),
-    ("Are gift cards refundable?", {"kb/gift-cards.md", "kb/returns-refunds.md"}),
-    ("How do I change the shipping address on my order?", {"kb/delivery.md"}),
-    (
-        "My package says delivered but it never arrived. What should I do?",
-        {"kb/missing-packages.md", "kb/tracking.md"},
-    ),
-    ("What happens if my card is declined?", {"kb/card-declined.md"}),
-    ("How long are support chat transcripts kept?", {"kb/privacy.md"}),
-    (
-        "Do you cover accidental water damage?",
-        {"kb/warranty.md", "kb/warranty-claims.md", "kb/product-care.md"},
-    ),
-    (
-        "Can I get a replacement if my item arrives broken?",
-        {"kb/damaged-items.md", "kb/refunds.md", "kb/warranty.md"},
-    ),
-    ("How do I earn loyalty points?", {"kb/loyalty-program.md"}),
-    ("How do I contact a person?", {"kb/contact-support.md"}),
-    ("Can I exchange a gift card?", {"kb/exchanges.md", "kb/gift-cards.md"}),
-    (
-        "I changed my mind about a purchase, how long do I have to send it back?",
-        {"kb/returns.md", "kb/return-window.md", "kb/returns-refunds.md"},
-    ),
-    (
-        "My headphones stopped working after six months, is that covered?",
-        {"kb/warranty.md", "kb/warranty-claims.md"},
-    ),
-    (
-        "What is the return window for items I bought?",
-        {"kb/returns.md", "kb/return-window.md", "kb/returns-refunds.md"},
-    ),
-    (
-        "How many days after delivery can I ask for my money back?",
-        {"kb/returns.md", "kb/return-window.md", "kb/returns-refunds.md"},
-    ),
-]
-
-UNANSWERABLE = [
-    "What is the weather in Paris?",
-    "Do you offer pet insurance?",
-    "Can I pay with Bitcoin?",
-    "What is your cryptocurrency policy?",
-    "Do you ship to Mars?",
-    "Who won the football game yesterday?",
-    "Do you deliver to Antarctica?",
-    "Can I pay with gold bars?",
-    "Do you rent laptops?",
-    "What is your student discount?",
-    "What is the capital of France?",
-]
 
 
 class RetrievalHarness:
@@ -258,3 +184,58 @@ async def test_follow_up_is_rewritten_before_retrieval(
         "kb/returns-refunds.md",
     }
     assert all(isinstance(hit.chunk_id, uuid.UUID) for hit in outcome.hits)
+
+
+async def test_rerank_toggle_changes_the_pipeline_by_config_only() -> None:
+    base = get_settings()
+    engine = create_engine(base)
+    try:
+        store = DbKbStore(create_session_factory(engine))
+        chunks = await store.list_active_chunks()
+        assert chunks
+        embedder = FastEmbedEmbedder(base.embed_model)
+        vector = ChromaVectorIndex(base.chroma_url)
+        keyword = InMemoryKeywordIndex()
+        await keyword.rebuild(keyword_documents(chunks))
+        reranker = FastEmbedReranker(base.rerank_model)
+
+        off_settings = base.model_copy(update={"rerank_enabled": False})
+        on_settings = base.model_copy(update={"rerank_enabled": True})
+        off_service = HybridRetrievalService(
+            off_settings, embedder, vector, keyword, store, reranker=reranker
+        )
+        on_service = HybridRetrievalService(
+            on_settings, embedder, vector, keyword, store, reranker=reranker
+        )
+
+        query = "Can I get a replacement if my item arrives broken?"
+        off = await off_service.search(query)
+        on = await on_service.search(query)
+
+        # Rerank disabled: the shared reranker is never invoked, the baseline
+        # grounding score and threshold are used, and nothing is marked degraded.
+        assert off.reranked is False
+        assert off.rerank_ms is None
+        assert off.degraded is False
+        assert off.ground_threshold == off_settings.t_ground
+        assert off.not_found is False
+        assert "kb/damaged-items.md" in [hit.source_path for hit in off.hits]
+
+        # Rerank enabled: the only difference is Settings.rerank_enabled.
+        assert on.reranked is True
+        assert on.rerank_ms is not None and on.rerank_ms >= 0
+        assert on.degraded is False
+        assert on.ground_threshold == on_settings.t_ground_rerank
+        assert on.not_found is False
+        assert "kb/damaged-items.md" in [hit.source_path for hit in on.hits]
+        assert on.hits
+        on_scores = [hit.score for hit in on.hits]
+        assert on_scores == sorted(on_scores, reverse=True)
+        assert [hit.source_path for hit in off.hits] != [hit.source_path for hit in on.hits]
+
+        for service in (off_service, on_service):
+            miss = await service.search("Do you offer pet insurance?")
+            assert miss.not_found is True
+            assert miss.hits == ()
+    finally:
+        await engine.dispose()

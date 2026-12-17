@@ -29,6 +29,7 @@ class AgentState(TypedDict, total=False):
     intent: str
     confidence: float
     sentiment: str
+    previous_sentiments: list[str]
 
     # work
     messages: list[dict[str, Any]]
@@ -47,6 +48,7 @@ class AgentState(TypedDict, total=False):
 
     # outcome and accounting
     escalation_reason: str | None
+    escalation_message: str | None
     refused: bool
     turn_started_at: float
     tier_models: dict[str, str]

@@ -17,20 +17,24 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from supportpilot import __version__
 from supportpilot.adapters.db.chat_store import DbChatStore, DbRunObserver
 from supportpilot.adapters.db.confirmations import DbConfirmationsStore
+from supportpilot.adapters.db.escalation_store import DbEscalationStore
 from supportpilot.adapters.db.policy_repo import PolicyRepo
 from supportpilot.adapters.db.session import create_engine, create_session_factory
 from supportpilot.adapters.db.tool_context import build_tool_context_factory
 from supportpilot.adapters.llm.factory import build_llm
+from supportpilot.adapters.rate_limit import RedisRateLimiter
 from supportpilot.adapters.retrieval import (
     ChromaVectorIndex,
     DbKbStore,
     FastEmbedEmbedder,
+    FastEmbedReranker,
     InMemoryKeywordIndex,
     listen_kb_changes,
 )
 from supportpilot.api.errors import Problem, problem_response
 from supportpilot.api.health import router as health_router
 from supportpilot.api.middleware import RequestIDMiddleware
+from supportpilot.api.routers.admin import router as admin_router
 from supportpilot.api.routers.auth import router as auth_router
 from supportpilot.api.routers.conversations import router as conversations_router
 from supportpilot.api.routers.kb import router as kb_router
@@ -38,6 +42,7 @@ from supportpilot.app.agent import GraphDeps, build_graph
 from supportpilot.app.retrieval import HybridRetrievalService
 from supportpilot.app.retrieval.ingest import keyword_documents
 from supportpilot.app.services.chat_service import ChatService
+from supportpilot.app.services.escalation_service import EscalationService
 from supportpilot.app.tools import build_registry
 from supportpilot.config import Settings, get_settings
 from supportpilot.domain.policy import DEFAULT_POLICY
@@ -78,14 +83,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session_factory = create_session_factory(engine)
         store = DbChatStore(session_factory)
         confirmations = DbConfirmationsStore(session_factory)
+        escalation_store = DbEscalationStore(session_factory)
         observer = DbRunObserver(session_factory)
         redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        rate_limiter = RedisRateLimiter(redis)
         gateway = build_llm(settings, redis)
         tools = build_registry()
         policy = DEFAULT_POLICY
 
         kb_store = DbKbStore(session_factory)
         embedder = await asyncio.to_thread(FastEmbedEmbedder, settings.embed_model)
+        reranker = FastEmbedReranker(settings.rerank_model)
         vector_index = ChromaVectorIndex(settings.chroma_url)
         keyword_index = InMemoryKeywordIndex()
         retrieval = HybridRetrievalService(
@@ -94,6 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             vector_index,
             keyword_index,
             kb_store,
+            reranker=reranker,
         )
 
         async def reload_keyword_index() -> None:
@@ -129,6 +138,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.keyword_index = keyword_index
             app.state.retrieval_service = retrieval
             app.state.chat_service = ChatService(settings, graph, store, confirmations)
+            app.state.escalation_service = EscalationService(escalation_store, settings)
+            app.state.rate_limiter = rate_limiter
             log.info(
                 "app_started",
                 env=settings.env,
@@ -208,6 +219,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(conversations_router)
     app.include_router(kb_router)
+    app.include_router(admin_router)
     return app
 
 

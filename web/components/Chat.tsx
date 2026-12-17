@@ -9,6 +9,7 @@ import {
   createConversation,
   demoLogin,
   fetchPersonas,
+  getConversationUpdates,
   getKbChunk,
   streamMessage,
 } from "@/lib/api";
@@ -35,7 +36,7 @@ interface Citation {
 
 interface ChatMessage {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "human_agent";
   content: string;
   tools: ToolChip[];
   citations: Citation[];
@@ -86,6 +87,7 @@ export default function Chat() {
   const [starting, setStarting] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
+  const [handoffSince, setHandoffSince] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<ConfirmationState | null>(
     null,
   );
@@ -122,6 +124,67 @@ export default function Chat() {
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, handoff]);
+
+  // PRD 6.5: after handoff, poll for human-agent replies every 5 seconds.
+  useEffect(() => {
+    if (!handoff || !session) {
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cursor = handoffSince;
+    const controller = new AbortController();
+    const activeSession = session;
+
+    async function poll() {
+      try {
+        const updates = await getConversationUpdates(
+          activeSession.token,
+          activeSession.conversationId,
+          cursor,
+          controller.signal,
+        );
+        if (cancelled) {
+          return;
+        }
+        cursor = updates.next_since;
+        const incoming = updates.messages.filter(
+          (message) => message.role === "human_agent",
+        );
+        if (incoming.length > 0) {
+          setMessages((previous) => {
+            const existing = new Set(previous.map((message) => message.id));
+            const additions: ChatMessage[] = incoming
+              .filter((message) => !existing.has(`agent-${message.id}`))
+              .map((message) => ({
+                id: `agent-${message.id}`,
+                role: "human_agent",
+                content: message.content,
+                tools: [],
+                citations: [],
+                streaming: false,
+              }));
+            return additions.length > 0 ? [...previous, ...additions] : previous;
+          });
+        }
+      } catch {
+        // Ignore transient polling failures; the next tick retries.
+      } finally {
+        if (!cancelled) {
+          timer = setTimeout(() => void poll(), 5_000);
+        }
+      }
+    }
+
+    timer = setTimeout(() => void poll(), 5_000);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, [handoff, handoffSince, session]);
 
   useEffect(() => {
     return () => {
@@ -189,6 +252,7 @@ export default function Chat() {
     setStarting(true);
     setError(null);
     setHandoff(null);
+    setHandoffSince(null);
     try {
       const login = await demoLogin(persona.persona_id);
       const conversationId = await createConversation(login.access_token);
@@ -288,6 +352,7 @@ export default function Chat() {
         event.data.message ??
           "A teammate will pick this up. They can see the conversation.",
       );
+      setHandoffSince(event.data.created_at ?? new Date().toISOString());
     } else if (event.event === "error") {
       setError(
         "The agent hit a problem finishing that turn. Please try again.",
@@ -435,6 +500,7 @@ export default function Chat() {
     setSelected(null);
     setMessages([]);
     setHandoff(null);
+    setHandoffSince(null);
     setConfirmation(null);
     closeCitation();
     setDeciding(false);
@@ -636,13 +702,17 @@ export default function Chat() {
                   data-testid={
                     message.role === "assistant"
                       ? "message-assistant"
-                      : "message-user"
+                      : message.role === "human_agent"
+                        ? "message-human-agent"
+                        : "message-user"
                   }
                 >
                   <p className="message-role">
                     {message.role === "user"
                       ? session.customer.display_name
-                      : "SupportPilot"}
+                      : message.role === "human_agent"
+                        ? "Teammate"
+                        : "SupportPilot"}
                   </p>
                   {message.tools.length > 0 ? (
                     <div className="tools">

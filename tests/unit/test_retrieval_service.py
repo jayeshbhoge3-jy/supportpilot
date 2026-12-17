@@ -432,10 +432,14 @@ async def test_reranker_reorders_and_threshold_uses_rerank_score() -> None:
     assert outcome.hits[0].keyword_score is None
     assert outcome.degraded is False
 
-    reranker.scores = [0.2, 0.1, 0.05]
+    assert outcome.reranked is True
+    assert outcome.ground_threshold == -6.5
+    assert outcome.hits[0].score == 0.9
+
+    reranker.scores = [-8.0, -9.0, -10.0]
     low = await service.search("return policy")
     assert low.not_found is True
-    assert low.best_score == 0.2
+    assert low.best_score == -8.0
     assert low.hits == ()
 
 

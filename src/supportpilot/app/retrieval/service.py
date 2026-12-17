@@ -9,6 +9,7 @@ only and flags the outcome instead of failing the turn.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -88,7 +89,10 @@ class HybridRetrievalService:
         if reranker is None or not self._settings.rerank_enabled:
             return None
         try:
-            scores = await reranker.score(query, [chunk.text for chunk in chunks])
+            scores = await reranker.score(
+                query,
+                [f"{chunk.document_title}\n{chunk.heading_path}\n{chunk.text}" for chunk in chunks],
+            )
             if len(scores) != len(chunks):
                 raise ValueError("reranker returned the wrong number of scores")
             return [float(score) for score in scores]
@@ -133,7 +137,13 @@ class HybridRetrievalService:
             fused_scores[chunk_id] = item.score
             fused_ranks[chunk_id] = rank
 
+        rerank_started = time.perf_counter()
         rerank_scores = await self._rerank_scores(used_query, candidates)
+        rerank_ms = (
+            int((time.perf_counter() - rerank_started) * 1000)
+            if rerank_scores is not None
+            else None
+        )
         degraded = dense_degraded
         if rerank_scores is None and self._reranker is not None and self._settings.rerank_enabled:
             # The reranker was requested but failed; the baseline scorer keeps the
@@ -165,7 +175,10 @@ class HybridRetrievalService:
             )
         ranked.sort(key=lambda item: (-item.effective_score, item.fused_rank, str(item.chunk.id)))
         best_score = ranked[0].effective_score if ranked else 0.0
-        not_found = not ranked or best_score < self._settings.t_ground
+        ground_threshold = (
+            self._settings.t_ground_rerank if rerank_scores is not None else self._settings.t_ground
+        )
+        not_found = not ranked or best_score < ground_threshold
 
         hits: tuple[RetrievedChunk, ...] = ()
         if not not_found:
@@ -200,4 +213,7 @@ class HybridRetrievalService:
             keyword_count=len(keyword_hits),
             candidate_count=len(candidates),
             rewrite_skipped=not rewritten,
+            reranked=rerank_scores is not None,
+            rerank_ms=rerank_ms,
+            ground_threshold=ground_threshold,
         )

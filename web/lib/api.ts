@@ -48,7 +48,25 @@ export interface SseEvent {
     n?: number;
     chunk_id?: string;
     heading_path?: string;
+    escalation_id?: string;
+    created_at?: string;
   };
+}
+
+export interface ConversationUpdateMessage {
+  id: string;
+  role: string;
+  content: string;
+  citations: Record<string, unknown>[];
+  run_id: string | null;
+  created_at: string;
+}
+
+export interface ConversationUpdates {
+  conversation_id: string;
+  status: string;
+  messages: ConversationUpdateMessage[];
+  next_since: string;
 }
 
 export interface PendingConfirmation {
@@ -130,6 +148,22 @@ export function getKbChunk(
     headers: { Authorization: `Bearer ${token}` },
     signal,
   });
+}
+
+export function getConversationUpdates(
+  token: string,
+  conversationId: string,
+  since?: string | null,
+  signal?: AbortSignal,
+): Promise<ConversationUpdates> {
+  const query = since ? `?since=${encodeURIComponent(since)}` : "";
+  return request<ConversationUpdates>(
+    `/v1/conversations/${conversationId}/updates${query}`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    },
+  );
 }
 
 export async function streamMessage(

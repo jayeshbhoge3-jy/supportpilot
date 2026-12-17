@@ -124,7 +124,7 @@ test.describe("SupportPilot chat", () => {
     await page.getByTestId("persona-maya").click();
     await page.getByTestId("start-chat").click();
 
-    await page.getByTestId("composer").fill("What is your return window?");
+    await page.getByTestId("composer").fill("How long is the return window?");
     await page.getByTestId("send-button").click();
 
     const assistant = page.getByTestId("message-assistant").last();
@@ -141,5 +141,80 @@ test.describe("SupportPilot chat", () => {
 
     await page.getByTestId("citation-drawer-close").click();
     await expect(drawer).toHaveCount(0);
+  });
+
+  test("J4: hands off and shows a human-agent reply via polling", async ({
+    page,
+    request,
+  }) => {
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+    await page.getByTestId("persona-lena").click();
+    await page.getByTestId("start-chat").click();
+    await page.getByTestId("composer").fill("I want to talk to a person.");
+    const [messageResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          /^\/v1\/conversations\/[^/]+\/messages$/.test(
+            new URL(response.url()).pathname,
+          ),
+      ),
+      page.getByTestId("send-button").click(),
+    ]);
+    const conversationId = new URL(messageResponse.url()).pathname.split(
+      "/",
+    )[3];
+
+    const handoff = page.getByTestId("handoff-banner");
+    await expect(handoff).toBeVisible();
+    await expect(handoff).toContainText("teammate");
+
+    // A teammate signs in to the admin API, claims the escalation and replies.
+    const loginRes = await request.post(`${apiUrl}/v1/admin/login`, {
+      data: {
+        email: "admin@supportpilot.demo",
+        password: "supportpilot-demo",
+      },
+    });
+    expect(loginRes.status()).toBe(200);
+    const login = (await loginRes.json()) as { access_token: string };
+    const admin = { Authorization: `Bearer ${login.access_token}` };
+
+    const listRes = await request.get(
+      `${apiUrl}/v1/admin/escalations?status=open&limit=100`,
+      { headers: admin },
+    );
+    expect(listRes.status()).toBe(200);
+    const listing = (await listRes.json()) as {
+      items: { id: string; conversation_id: string }[];
+    };
+    const escalation = listing.items.find(
+      (item) => item.conversation_id === conversationId,
+    );
+    expect(escalation).toBeTruthy();
+    if (!escalation) {
+      throw new Error("No open escalation found for the conversation");
+    }
+
+    const claimRes = await request.post(
+      `${apiUrl}/v1/admin/escalations/${escalation.id}/claim`,
+      { headers: admin },
+    );
+    expect(claimRes.status()).toBe(200);
+
+    const replyText =
+      "Hi Lena, your teammate is here and taking care of this now.";
+    const replyRes = await request.post(
+      `${apiUrl}/v1/admin/escalations/${escalation.id}/reply`,
+      { headers: admin, data: { message: replyText } },
+    );
+    expect(replyRes.status()).toBe(200);
+
+    // The chat polls /updates every 5 seconds and renders the human reply.
+    const human = page.getByTestId("message-human-agent");
+    await expect(human).toBeVisible({ timeout: 15_000 });
+    await expect(human).toContainText("Teammate");
+    await expect(human).toContainText(replyText);
   });
 });
