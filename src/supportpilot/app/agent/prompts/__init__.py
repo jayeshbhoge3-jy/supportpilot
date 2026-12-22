@@ -8,9 +8,9 @@ from importlib import resources
 
 from supportpilot.config import Settings
 
-CLASSIFY_PROMPT = "classify.v1.txt"
-AGENT_PROMPT = "agent.v1.txt"
-RESPOND_PROMPT = "respond.v2.txt"
+CLASSIFY_PROMPT = "classify.v2.txt"
+AGENT_PROMPT = "agent.v2.txt"
+RESPOND_PROMPT = "respond.v3.txt"
 
 
 @cache
@@ -32,8 +32,13 @@ def config_fingerprint(settings: Settings) -> str:
         settings.tier_agent_chain,
         settings.tier_judge_chain,
         f"t_classify={settings.t_classify}",
+        f"t_conf={settings.t_conf}",
         f"max_tool_iterations={settings.max_tool_iterations}",
         f"turn_time_budget_s={settings.turn_time_budget_s}",
+        f"pii_use_presidio={settings.pii_use_presidio}",
+        f"pii_ner_enabled={settings.pii_ner_enabled}",
+        f"output_guard_max_rewrites={settings.output_guard_max_rewrites}",
+        f"guardrail_medium_margin={settings.guardrail_medium_margin}",
         f"t_ground={settings.t_ground}",
         f"t_rrf_k={settings.t_rrf_k}",
         f"dense_n={settings.dense_n}",

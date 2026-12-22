@@ -102,6 +102,8 @@ def build_graph(
         {
             "end": END,
             "escalate": "escalate",
+            # L6 output guard: bounded rewrite once, then escalate.
+            "respond": "respond",
         },
     )
     graph.add_edge("escalate", END)

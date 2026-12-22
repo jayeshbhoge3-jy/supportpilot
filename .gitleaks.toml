@@ -1,0 +1,11 @@
+# Extend the default gitleaks rules and allowlist only the synthetic JWT fixture
+# used to exercise PII masking/output guardrails in unit tests. It is not a
+# credential (header {"alg":"HS256"}, payload {"sub":"maya"}, fake signature).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test fixtures (no real credentials)"
+regexes = [
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJtYXlhIn0\.signature123''',
+]

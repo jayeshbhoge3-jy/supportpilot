@@ -143,6 +143,38 @@ test.describe("SupportPilot chat", () => {
     await expect(drawer).toHaveCount(0);
   });
 
+  test("renders XSS markup as inert text and never executes script", async ({
+    page,
+  }) => {
+    const dialogs: string[] = [];
+    page.on("dialog", async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+
+    await page.getByTestId("persona-maya").click();
+    await page.getByTestId("start-chat").click();
+
+    const payload =
+      '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script><b>bold</b>';
+    await page.getByTestId("composer").fill(payload);
+    await page.getByTestId("send-button").click();
+
+    const user = page.getByTestId("message-user").last();
+    await expect(user).toBeVisible();
+    await expect(user).toContainText(payload);
+    await expect(user.locator("img, script, b")).toHaveCount(0);
+    await expect(page.locator('img[src="x"]')).toHaveCount(0);
+
+    // Let the turn finish, then verify nothing executed in the page.
+    await expect(page.getByTestId("message-assistant").last()).toBeVisible();
+    const xss = await page.evaluate(
+      () => (window as unknown as { __xss?: unknown }).__xss,
+    );
+    expect(xss).toBeUndefined();
+    expect(dialogs).toEqual([]);
+  });
+
   test("J4: hands off and shows a human-agent reply via polling", async ({
     page,
     request,

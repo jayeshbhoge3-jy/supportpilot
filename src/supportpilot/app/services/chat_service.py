@@ -186,7 +186,12 @@ class ChatService:
         conversation_id: uuid.UUID,
         raw_text: str,
     ) -> StartedTurn:
-        sanitized = sanitize_text(raw_text, max_chars=self._settings.max_message_chars)
+        sanitized = sanitize_text(
+            raw_text,
+            max_chars=self._settings.max_message_chars,
+            use_presidio=self._settings.pii_use_presidio,
+            ner_enabled=self._settings.pii_ner_enabled,
+        )
         customer = await self._store.get_customer(customer_id)
         if customer is None:
             raise ConversationNotFound("customer not found")
@@ -210,10 +215,14 @@ class ChatService:
             "customer_tier": customer.tier,
             "conversation_id": str(conversation_id),
             "run_id": str(started.run_id),
-            "user_text_raw": raw_text,
+            "pre_sanitized": True,
             "user_text": sanitized.text,
             "pii_masked": sanitized.pii_masked,
+            "pii_degraded": sanitized.degraded,
             "injection_flags": list(sanitized.injection_flags),
+            "injection_score": sanitized.injection_score,
+            "injection_risk": sanitized.injection_risk,
+            "injection_degraded": sanitized.injection_degraded,
             "history": _history_for_model(started.history),
             "intent": "",
             "confidence": 0.0,
@@ -227,7 +236,11 @@ class ChatService:
             "chunks": [],
             "retrieval": {},
             "draft": "",
+            "draft_pii_leak": False,
             "citations": [],
+            "rewrite_count": 0,
+            "rewrite_feedback": [],
+            "original_output_verify": {},
             "pending_write": None,
             "confirmation": None,
             "escalation_reason": None,

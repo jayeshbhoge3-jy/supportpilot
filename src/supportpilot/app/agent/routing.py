@@ -57,6 +57,8 @@ def route_after_verify(state: AgentState) -> str:
     verify = state.get("verify") or {}
     if state.get("escalation_reason"):
         return "escalate"
+    if verify.get("rewrite") is True:
+        return "respond"
     if verify.get("passed") is False:
         return "escalate"
     return "end"

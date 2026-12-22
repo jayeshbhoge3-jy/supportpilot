@@ -1,4 +1,4 @@
-.PHONY: help dev-setup dev web test test-all lint format migrate seed ingest reindex worker eval-ablation eval-smoke
+.PHONY: help dev-setup dev web test test-all lint format migrate seed ingest reindex worker eval-ablation eval-smoke eval-adversarial eval-adversarial-subset
 
 help:
 	@echo "make dev-setup  install deps, start stores, migrate"
@@ -12,10 +12,12 @@ help:
 	@echo "make reindex    rebuild the Chroma collection from PostgreSQL chunks"
 	@echo "make eval-ablation  run the E1 rerank ablation (needs migrated, seeded, ingested stores)"
 	@echo "make eval-smoke     fast smoke test of the ablation harness"
+	@echo "make eval-adversarial         run the 40-case OWASP-mapped adversarial suite and write evals/reports/adversarial.md"
+	@echo "make eval-adversarial-subset  run the deterministic 23-case PR subset without writing reports"
 
 dev-setup:
-	uv sync --group dev --extra rag
-	docker compose up -d
+	uv sync --group dev --extra rag --extra guardrails
+	docker compose up -d --wait
 	uv run alembic upgrade head
 	uv run python -m supportpilot.cli.seed
 	uv run python -m supportpilot.cli.ingest
@@ -62,3 +64,9 @@ eval-ablation:
 
 eval-smoke:
 	uv run pytest tests/unit/test_ablation.py -q
+
+eval-adversarial:
+	uv run python -m evals.adversarial_suite
+
+eval-adversarial-subset:
+	uv run python -m evals.adversarial_suite --subset --no-write

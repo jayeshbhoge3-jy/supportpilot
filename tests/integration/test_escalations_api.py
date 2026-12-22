@@ -269,7 +269,7 @@ def test_escalation_lifecycle_reply_polling_resolve_and_audit(client: TestClient
     )
     summary_lines = summary.splitlines()
     assert len(summary_lines) == 5
-    assert summary_lines[0] == "Wanted: I want to talk to a person. My email is [email]."
+    assert summary_lines[0] == "Wanted: I want to talk to a person. My email is <EMAIL_1>."
     assert "maya@example.com" not in summary
     assert summary_lines[1].startswith("Agent: classified as human_request")
     assert summary_lines[2].startswith("Unresolved: explicit request (run ")

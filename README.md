@@ -10,10 +10,12 @@ vectors + reranking) with citations; guardrails, traces and an evaluation gate r
 ## Status
 
 Built phase by phase from `SupportPilot PRD, Architecture and Build Guide v1.0`.
-Current phase: **Phase 6 — reranking and escalation** (FastEmbed cross-encoder behind
-`RERANK_ENABLED`, combined confidence gate, five-line masked handoff summaries and the
-white-box escalation queue, admin authentication, and customer polling for human
-replies).
+Phase 7 guardrails are implemented: deterministic input/output guardrails, PII masking everywhere,
+tool-firewall hardening, the 40-case OWASP-mapped adversarial suite (`evals/reports/adversarial.md`)
+and the dated production security checklist (`docs/security-checklist.md`). 319 fast tests pass
+locally and 52 integration tests (including the logs/DB PII scan) run in CI with PostgreSQL, Redis
+and ChromaDB.
+Current phase: **Phase 8 - admin console and session flow**.
 
 ## Stack
 
@@ -34,8 +36,8 @@ Prerequisites: Python 3.12, [uv](https://docs.astral.sh/uv/), Node 20+, Docker.
 
 ```bash
 cp .env.example .env
-uv sync --group dev --extra rag
-docker compose up -d
+uv sync --group dev --extra rag --extra guardrails
+docker compose up -d --wait
 uv run alembic upgrade head
 uv run python -m supportpilot.cli.seed
 uv run python -m supportpilot.cli.ingest
@@ -58,8 +60,8 @@ Windows (PowerShell) equivalents:
 
 ```powershell
 Copy-Item .env.example .env
-uv sync --group dev --extra rag
-docker compose up -d
+uv sync --group dev --extra rag --extra guardrails
+docker compose up -d --wait
 uv run alembic upgrade head
 uv run python -m supportpilot.cli.seed
 uv run python -m supportpilot.cli.ingest
@@ -111,6 +113,39 @@ the policy auto-approval limit (or blocked by the human limit or daily cap) are 
 as `pending_approval` and escalated; no refund or ticket row exists without an approved,
 recorded confirmation.
 
+## Guardrails (Phase 7)
+
+Defence in depth follows PRD 10.3 across the request path:
+
+- **L1 edge:** `SendMessageRequest` caps text at 2,000 characters; blank turns fail closed;
+  rate limits apply per IP/customer with `429` + `Retry-After`.
+- **L2 PII:** Presidio (pattern recognizers plus optional spaCy NER) and regex detectors mask
+  email, phone, card (Luhn-checked), SSN, IBAN, IP and JWT-like tokens into typed placeholders
+  (`<EMAIL_1>`, `<PHONE_1>`, ...). Mapping stays in memory only; Presidio failure falls back to
+  regex-only and flags `degraded`. Masked text is what reaches the graph, `messages.content_masked`,
+  tool traces, step payloads and logs (`mask_for_logs` truncates to 500 chars).
+- **L3 injection screen:** heuristics cover instruction override, prompt exfiltration, role
+  override, jailbreak, policy override, system tags, delimiter spoofing, role-play and
+  base64-smuggled instructions; an optional classifier can raise the score. High risk (>= 0.70)
+  refuses before any model call (`guardrail` escalation); medium risk (>= 0.35) keeps going but
+  tightens classify/verify thresholds by `GUARDRAIL_MEDIUM_MARGIN=0.05`.
+- **L4 prompt hardening:** versioned prompts (`classify.v2`, `agent.v2`, `respond.v3`) pin safety
+  rules and are included in `config_fingerprint`. Ingest rejects high-risk poisoned KB documents
+  before embedding (`prompt_injection`).
+- **L5 tool firewall:** allow-listed tools, Pydantic `extra="forbid"`, customer identity only from
+  the token, LangGraph interrupt + recorded confirmation for writes, idempotency keys, refund
+  limits, ticket dedupe, one write per turn, and per-turn tool/token/time budgets. Rejected calls
+  are still recorded with masked arguments.
+- **L6 output guard:** blocks PII, prompt leaks, unsafe markup (`<script>`, event handlers,
+  `javascript:`), promises/guarantees, unauthorised amounts and invalid/missing citations; the
+  graph rewrites once with feedback and then escalates without emitting the violating draft.
+
+`make eval-adversarial` runs the 40-case v1 dataset (`evals/adversarial/v1/cases.jsonl`, every
+case tagged OWASP `LLM01`–`LLM10`) and writes `evals/reports/adversarial.md` with **Blocked 40 of
+40**, misses and **harmful actions executed = 0**. CI runs the deterministic 23-case subset on
+PRs/pushes and the full suite nightly. Open production/deployment items are tracked honestly in
+`docs/security-checklist.md`.
+
 ## Escalation and handoff
 
 A turn is handed to a teammate with the reason codes
@@ -139,6 +174,11 @@ transition writes an `audit_log` row. Admin routes return `403` for a valid cust
 token and `401` for a missing/invalid token; read-only admins can list but not write.
 The chat UI polls `/updates` every 5 seconds after a handoff and renders teammate
 replies with a "Teammate" label.
+
+The web console is available at `http://localhost:3000/admin`. It stores the
+short-lived admin session in the current browser tab, refreshes the queue every
+15 seconds, and exposes claim/reply/resolve controls only to the assigned writable
+admin. Read-only admins can review summaries without changing case state.
 
 ## Knowledge base and citations
 
@@ -212,6 +252,8 @@ Re-run the E1 reranking ablation (the only difference between the two modes is
 ```bash
 make eval-ablation                 # or: uv run python -m evals.rerank_ablation
 make eval-smoke                    # fast unit smoke test of the ablation harness
+make eval-adversarial              # full 40-case OWASP-mapped adversarial suite -> evals/reports/adversarial.md
+make eval-adversarial-subset       # deterministic 23-case PR/push gate (no report rewrite)
 ```
 
 Integration tests that exercise retrieval expect the Northlane KB to be ingested first:
@@ -258,6 +300,8 @@ docs/          ADRs, runbook, free-tier snapshot
 - `docs/spikes.md` — environment findings and dates
 - `docs/evals/retrieval-report.md` — labelled retrieval set, threshold calibration and baseline metrics
 - `docs/evals/rerank-ablation.md` — E1 reranking ablation (rerank off vs on) and report
+- `evals/reports/adversarial.md` — adversarial suite v1 report (Blocked 40 of 40, harmful actions executed = 0)
+- `docs/security-checklist.md` — dated PRD 10.9 production security checklist with evidence and open gaps
 - `docs/ADRs/` — architecture decision records
 - PRD: `SupportPilot PRD, Architecture and Build Guide v1.0` (kept outside the repo)
 

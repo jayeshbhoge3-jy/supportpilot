@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     embed_model: str = "BAAI/bge-small-en-v1.5"
     rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
 
+    # --- guardrails (PRD 10.3, Phase 7) ---------------------------------
+    pii_use_presidio: bool = True
+    pii_ner_enabled: bool = False
+    output_guard_max_rewrites: int = 1
+    guardrail_medium_margin: float = 0.05
+
     # --- limits and abuse control ---------------------------------------
     rate_limit_ip_per_min: int = 20
     rate_limit_customer_per_min: int = 10
@@ -117,6 +123,15 @@ class Settings(BaseSettings):
             if raw.startswith("["):
                 return json.loads(raw)
             return [part.strip() for part in raw.split(",") if part.strip()]
+        return value
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _exact_cors_origins(cls, value: list[str]) -> list[str]:
+        if any("*" in origin for origin in value):
+            raise ValueError(
+                "CORS_ORIGINS must be an exact origin allow-list; wildcards are not allowed"
+            )
         return value
 
     def provider_key(self, provider: str) -> str | None:

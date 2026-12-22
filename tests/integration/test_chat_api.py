@@ -188,7 +188,7 @@ def test_pii_is_masked_before_persistence(client: TestClient) -> None:
 
     detail = client.get(f"/v1/conversations/{conversation_id}", headers=headers)
     user_message = detail.json()["messages"][0]
-    assert "[email]" in user_message["content"]
+    assert "<EMAIL_1>" in user_message["content"]
     assert "maya@example.com" not in user_message["content"]
 
     stored = query("SELECT content_masked FROM messages WHERE id = %s", (user_message["id"],))
@@ -283,6 +283,110 @@ def test_conversation_ownership_hides_foreign_resources(client: TestClient) -> N
         json={"text": "Hello"},
     )
     assert write.status_code == 404
+
+    updates = client.get(f"/v1/conversations/{conversation_id}/updates", headers=daniel)
+    assert updates.status_code == 404
+    assert updates.json()["type"].endswith("/conversation-not-found")
+
+    confirm = client.post(
+        f"/v1/conversations/{conversation_id}/confirm",
+        headers={**daniel, "Idempotency-Key": str(uuid.uuid4())},
+        json={"confirmation_id": str(uuid.uuid4()), "decision": "approve"},
+    )
+    assert confirm.status_code == 404
+
+
+# Every persisted text column that could echo a conversation turn. `customers.email`
+# is intentionally excluded: seeded demo customers have their own fixed addresses.
+_PII_SCAN_QUERIES = (
+    "SELECT content_masked::text FROM messages",
+    "SELECT citations::text FROM messages",
+    "SELECT payload::text FROM agent_steps",
+    "SELECT args_masked::text FROM tool_calls",
+    "SELECT result_masked::text FROM tool_calls WHERE result_masked IS NOT NULL",
+    "SELECT summary::text FROM escalations",
+    "SELECT summary::text FROM conversations WHERE summary IS NOT NULL",
+    "SELECT title::text FROM confirmations",
+    "SELECT payload::text FROM confirmations",
+    "SELECT result::text FROM confirmations",
+    "SELECT subject::text FROM tickets",
+    "SELECT description::text FROM tickets",
+    "SELECT reason::text FROM refunds",
+    "SELECT error_code::text FROM agent_runs WHERE error_code IS NOT NULL",
+    "SELECT tier_models::text FROM agent_runs",
+    "SELECT detail::text FROM audit_log",
+    "SELECT response::text FROM idempotency_keys",
+)
+
+
+def test_pii_never_reaches_logs_traces_or_storage_raw(
+    client: TestClient, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from supportpilot.logging import get_logger
+
+    raw_email = "jordan.leak@example.org"
+    raw_phone = "+1 202 555 0147"
+    raw_card = "4111 1111 1111 1111"
+    raw_turn = (
+        f"My email is {raw_email}, call {raw_phone}, card {raw_card}. Where is my order NL-10042?"
+    )
+    capfd.readouterr()  # drop app_started/startup logs from the fixture
+
+    headers = login(client, "maya")
+    conversation_id = new_conversation(client, headers)
+    response = send(client, headers, conversation_id, raw_turn)
+    events = parse_sse(response.text)
+
+    assert "error" not in [name for name, _ in events]
+    assert "delivered" in token_text(events)
+    run_id = uuid.UUID(dict(events)["done"]["run_id"])
+
+    # Stored masked text uses typed placeholders; the raw values are gone.
+    messages = query(
+        "SELECT role, content_masked FROM messages WHERE conversation_id = %s ORDER BY created_at",
+        (conversation_id,),
+    )
+    assert [row[0] for row in messages] == ["user", "assistant"]
+    stored_user = messages[0][1]
+    assert "<EMAIL_1>" in stored_user
+    assert "<PHONE_1>" in stored_user
+    assert "<CREDIT_CARD_1>" in stored_user
+    for raw in (raw_email, raw_phone, raw_card):
+        assert raw not in stored_user
+        assert raw not in messages[1][1]
+
+    sanitize_step = query(
+        "SELECT payload FROM agent_steps WHERE run_id = %s AND node = 'sanitize'",
+        (run_id,),
+    )
+    assert sanitize_step[0][0]["pii_masked"] == 3
+    assert sanitize_step[0][0]["pii_degraded"] is True
+
+    # Scan every persisted trace/state text column for the raw strings.
+    persisted: list[str] = []
+    for sql in _PII_SCAN_QUERIES:
+        persisted.extend(str(value) for (value,) in query(sql))
+    blob = "\n".join(persisted)
+    assert "<EMAIL_1>" in blob
+    assert "<PHONE_1>" in blob
+    assert "<CREDIT_CARD_1>" in blob
+    for raw in (raw_email, raw_phone, raw_card, "4111111111111111"):
+        assert raw not in blob, raw
+        assert raw not in blob.replace(" ", "")
+
+    # The app's configured structlog pipeline masks PII even if a caller passes it;
+    # emit a probe event to prove stdout capture works and no raw value is logged.
+    probe = get_logger("supportpilot.integration.pii")
+    probe.info("pii_log_probe", detail=raw_turn, text=raw_turn)
+    captured = capfd.readouterr()
+    log_output = captured.out + captured.err
+    assert "pii_log_probe" in log_output
+    assert "<EMAIL_1>" in log_output
+    assert "<PHONE_1>" in log_output
+    assert "<CREDIT_CARD_1>" in log_output
+    for raw in (raw_email, raw_phone, raw_card, "4111111111111111"):
+        assert raw not in log_output, raw
+        assert raw not in log_output.replace(" ", "")
 
 
 def test_closed_conversation_rejects_messages(client: TestClient) -> None:

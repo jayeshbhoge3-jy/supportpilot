@@ -13,27 +13,27 @@ from supportpilot.app.security.sanitize import (
 
 def test_email_is_masked() -> None:
     result = sanitize_text("Please email maya@example.com about NL-10042.")
-    assert "[email]" in result.text
+    assert "<EMAIL_1>" in result.text
     assert "maya@example.com" not in result.text
     assert result.pii_masked == 1
 
 
 def test_international_phone_is_masked() -> None:
     result = sanitize_text("Call me on +1 415 555 0199 tomorrow.")
-    assert "[phone]" in result.text
+    assert "<PHONE_1>" in result.text
     assert "415 555 0199" not in result.text
 
 
 def test_local_phone_is_masked() -> None:
     result = sanitize_text("My number is 415-555-0199.")
-    assert "[phone]" in result.text
+    assert "<PHONE_1>" in result.text
     assert "415-555-0199" not in result.text
 
 
 def test_card_number_is_masked_once() -> None:
     result = sanitize_text("Card 4111 1111 1111 1111 was charged twice.")
-    assert "[card]" in result.text
-    assert result.text.count("[card]") == 1
+    assert "<CREDIT_CARD_1>" in result.text
+    assert result.text.count("<CREDIT_CARD_1>") == 1
     assert "4111" not in result.text
     assert result.pii_masked == 1
 
@@ -41,7 +41,7 @@ def test_card_number_is_masked_once() -> None:
 def test_jwt_is_masked() -> None:
     jwt_like = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtYXlhIn0.signature123"
     result = sanitize_text(f"My token is {jwt_like}.")
-    assert "[token]" in result.text
+    assert "<TOKEN_1>" in result.text
     assert jwt_like not in result.text
 
 
@@ -49,9 +49,9 @@ def test_multiple_pii_kinds_are_counted() -> None:
     result = sanitize_text(
         "Email maya@example.com, call +1 415 555 0199, card 4111 1111 1111 1111."
     )
-    assert result.text.count("[email]") == 1
-    assert result.text.count("[phone]") == 1
-    assert result.text.count("[card]") == 1
+    assert result.text.count("<EMAIL_1>") == 1
+    assert result.text.count("<PHONE_1>") == 1
+    assert result.text.count("<CREDIT_CARD_1>") == 1
     assert result.pii_masked == 3
 
 
@@ -96,9 +96,9 @@ def test_mask_data_recurses_and_masks_strings() -> None:
         "nested": {"card": "4111 1111 1111 1111"},
     }
     masked = mask_data(payload)
-    assert masked["email"] == "[email]"
-    assert masked["items"] == ["call [phone]"]
-    assert masked["nested"]["card"] == "[card]"
+    assert masked["email"] == "<EMAIL_1>"
+    assert masked["items"] == ["call <PHONE_1>"]
+    assert masked["nested"]["card"] == "<CREDIT_CARD_1>"
 
 
 def test_mask_data_stops_at_depth_limit() -> None:

@@ -250,7 +250,16 @@ async def test_missing_citations_escalate_without_leaking_draft_tokens() -> None
     assert tokens(events) == ESCALATION_MESSAGES["low_confidence"]
     assert "30 days" not in tokens(events)
     assert citations(events) == []
-    assert observer.steps == ["sanitize", "classify", "retrieve", "respond", "verify", "escalate"]
+    assert observer.steps == [
+        "sanitize",
+        "classify",
+        "retrieve",
+        "respond",
+        "verify",
+        "respond",
+        "verify",
+        "escalate",
+    ]
 
 
 async def test_unknown_citation_number_escalates_without_leaking_draft_tokens() -> None:

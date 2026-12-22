@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from supportpilot.app.guardrails.injection import screen_injection
 from supportpilot.app.retrieval.parsing import (
     SUPPORTED_SUFFIXES,
     IngestRejected,
@@ -46,6 +47,12 @@ class IngestResult:
     chunks: int = 0
     reason: str | None = None
     document_id: uuid.UUID | None = None
+
+
+def ingest_screen_reason(text: str) -> str | None:
+    """Return a rejection reason when KB content scores high-risk (T-02, T-05)."""
+    verdict = screen_injection(text)
+    return "prompt_injection" if verdict.risk == "high" else None
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,20 @@ class IngestService:
             )
         except IngestRejected as exc:
             return IngestResult(source_path=source_path, action="rejected", reason=exc.reason)
+
+        # L3 screen at ingest time: poisoned KB documents are rejected before they
+        # can be embedded, stored or retrieved into a prompt (PRD 10.2 T-02, T-05).
+        if (screen_reason := ingest_screen_reason(document.text)) is not None:
+            log.warning(
+                "ingest_rejected",
+                source_path=source_path,
+                reason=screen_reason,
+            )
+            return IngestResult(
+                source_path=source_path,
+                action="rejected",
+                reason=screen_reason,
+            )
 
         content_hash = hashlib.sha256(document.text.encode("utf-8")).hexdigest()
         existing = await self._store.get_active_document(source_path)

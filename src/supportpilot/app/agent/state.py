@@ -21,8 +21,13 @@ class AgentState(TypedDict, total=False):
     # input
     user_text_raw: str
     user_text: str
+    pre_sanitized: bool
     pii_masked: int
+    pii_degraded: bool
     injection_flags: list[str]
+    injection_score: float
+    injection_risk: str
+    injection_degraded: bool
     history: list[dict[str, str]]
 
     # classification
@@ -40,7 +45,11 @@ class AgentState(TypedDict, total=False):
     chunks: list[dict[str, Any]]
     retrieval: dict[str, Any]
     draft: str
+    draft_pii_leak: bool
     citations: list[dict[str, Any]]
+    rewrite_count: int
+    rewrite_feedback: list[str]
+    original_output_verify: dict[str, Any]
 
     # human-in-the-loop writes
     pending_write: dict[str, Any] | None

@@ -7,11 +7,12 @@ never reach the API layer.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
 from langgraph.types import interrupt
@@ -35,7 +36,7 @@ from supportpilot.app.agent.prompts import (
 )
 from supportpilot.app.agent.state import AgentState
 from supportpilot.app.retrieval.citations import validate_citations
-from supportpilot.app.security.output_guard import output_rule_violation
+from supportpilot.app.security.output_guard import extract_amounts, output_rule_violation
 from supportpilot.app.security.sanitize import SanitizeError, mask_data, sanitize_text
 from supportpilot.app.tools.base import ToolConfirmation, ToolResult
 from supportpilot.domain.intents import Intent, Sentiment
@@ -208,18 +209,39 @@ def _budget_reason(state: AgentState, deps: GraphDeps) -> str | None:
 # sanitize
 # ---------------------------------------------------------------------------
 async def _sanitize(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
+    if state.get("pre_sanitized"):
+        # The service already ran sanitize_text before building the initial state,
+        # so raw user text never enters the checkpointed graph state (PRD 10.9).
+        return {
+            "user_text": str(state.get("user_text", "")),
+            "pii_masked": int(state.get("pii_masked", 0)),
+            "pii_degraded": bool(state.get("pii_degraded", False)),
+            "injection_flags": list(state.get("injection_flags") or []),
+            "injection_score": float(state.get("injection_score", 0.0)),
+            "injection_risk": str(state.get("injection_risk") or "none"),
+            "injection_degraded": bool(state.get("injection_degraded", False)),
+            "refused": False,
+        }
     try:
         result = sanitize_text(
             state.get("user_text_raw", ""),
             max_chars=deps.settings.max_message_chars,
+            use_presidio=deps.settings.pii_use_presidio,
+            ner_enabled=deps.settings.pii_ner_enabled,
         )
     except SanitizeError:
         log.info("sanitize_refused", run_id=state.get("run_id"))
         return {"refused": True, "injection_flags": ["empty_after_masking"]}
+    if result.degraded:
+        log.info("pii_masking_degraded", run_id=state.get("run_id"))
     return {
         "user_text": result.text,
         "pii_masked": result.pii_masked,
+        "pii_degraded": result.degraded,
         "injection_flags": list(result.injection_flags),
+        "injection_score": result.injection_score,
+        "injection_risk": result.injection_risk,
+        "injection_degraded": result.injection_degraded,
         "refused": False,
     }
 
@@ -228,9 +250,19 @@ async def _sanitize(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 # classify
 # ---------------------------------------------------------------------------
 async def _classify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
+    all_flags = state.get("injection_flags") or []
+    flags = [flag for flag in all_flags if flag != "truncated"]
+    risk = str(state.get("injection_risk") or ("high" if flags else "none"))
+    if risk == "high":
+        # Do not send an obviously hostile turn to the model, even for routing.
+        return {
+            "intent": Intent.UNSAFE.value,
+            "confidence": 0.0,
+            "sentiment": Sentiment.NEUTRAL.value,
+            "escalation_reason": "guardrail",
+        }
     if (budget := _budget_reason(state, deps)) is not None:
         return {"escalation_reason": budget}
-    flags = state.get("injection_flags") or []
     system = (
         f"{load_prompt(CLASSIFY_PROMPT)}\n\n"
         f"Injection flags: {', '.join(flags) if flags else 'none'}"
@@ -269,17 +301,18 @@ async def _classify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         classification.sentiment is Sentiment.VERY_NEGATIVE
         and previous_sentiments[-1:] == [Sentiment.VERY_NEGATIVE.value]
     )
-    if flags:
-        intent = Intent.UNSAFE
-        reason = "guardrail"
-    elif intent is Intent.UNSAFE:
+    if intent is Intent.UNSAFE:
         reason = "guardrail"
     elif intent is Intent.HUMAN_REQUEST:
         reason = "explicit_request"
     elif very_negative_streak:
         # PRD 6.5: two consecutive very-negative turns, evaluated before confidence.
         reason = "negative_sentiment"
-    elif classification.confidence < deps.settings.t_classify:
+    elif classification.confidence < (
+        deps.settings.t_classify
+        + (deps.settings.guardrail_medium_margin if risk == "medium" else 0.0)
+    ):
+        # L3 medium-score tag: stricter downstream confidence threshold.
         reason = "low_confidence"
 
     return {
@@ -741,6 +774,22 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     prompt = load_prompt(RESPOND_PROMPT)
     if policy_flow:
         prompt = f"{prompt}\n\n{evidence_block(chunks)}"
+    feedback = [str(item) for item in state.get("rewrite_feedback") or [] if item]
+    if int(state.get("rewrite_count", 0)) > 0 and feedback:
+        citation_hint = ""
+        if any(
+            item in {"missing_citations", "unknown_citation", "no_evidence"} for item in feedback
+        ):
+            citation_hint = (
+                " Include a valid [n] citation marker for each policy fact, using only "
+                "passage numbers from the EVIDENCE block."
+            )
+        prompt = (
+            f"{prompt}\n\nOUTPUT GUARD REWRITE: Your previous draft was blocked by the "
+            f"output guard ({', '.join(feedback)}). Rewrite the reply completely using "
+            "only facts supported by the tool results and evidence, and omit the "
+            f"blocked claim, amount, markup, leaked text or private detail.{citation_hint}"
+        )
 
     existing = _messages_from_state(state)
     if existing:
@@ -776,6 +825,64 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     if failed:
         update["escalation_reason"] = "provider_outage"
     return update
+
+
+_AMOUNT_KEYS = frozenset(
+    {
+        "amount",
+        "max_amount",
+        "total_amount",
+        "refundable_amount",
+        "unit_price",
+        "price",
+        "subtotal",
+        "shipping",
+        "total",
+    }
+)
+
+
+def _collect_amounts(value: Any, found: set[Decimal], *, key: str | None = None) -> None:
+    """Collect money amounts from tool payloads (structured fields + text)."""
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, (int, float, Decimal)):
+        if key in _AMOUNT_KEYS:
+            with contextlib.suppress(InvalidOperation):
+                found.add(Decimal(str(value)))
+        return
+    if isinstance(value, str):
+        found.update(extract_amounts(value))
+        if key in _AMOUNT_KEYS:
+            with contextlib.suppress(InvalidOperation):
+                found.add(Decimal(value.replace(",", "")))
+        return
+    if isinstance(value, dict):
+        for child_key, child in value.items():
+            _collect_amounts(child, found, key=str(child_key))
+        return
+    if isinstance(value, (list, tuple)):
+        for child in value:
+            _collect_amounts(child, found)
+
+
+def _allowed_amounts(state: AgentState) -> set[Decimal]:
+    """Amounts supported by this turn's tool results and retrieved evidence."""
+    found: set[Decimal] = set()
+    for message in _messages_from_state(state):
+        if message.role != "tool":
+            continue
+        found.update(extract_amounts(message.content))
+        try:
+            payload = json.loads(message.content)
+        except (json.JSONDecodeError, TypeError):
+            payload = None
+        if isinstance(payload, dict):
+            _collect_amounts(payload, found)
+    for chunk in state.get("chunks") or []:
+        if isinstance(chunk, dict):
+            found.update(extract_amounts(str(chunk.get("text", ""))))
+    return found
 
 
 async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
@@ -841,21 +948,39 @@ async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
                 reason=check.reason,
                 invalid=check.invalid_numbers,
             )
+            citation_verify: dict[str, Any] = {
+                "passed": False,
+                "confidence": 0.0,
+                "reasons": [check.reason or "invalid_citation"],
+                "invalid_numbers": list(check.invalid_numbers),
+            }
+            rewrites = int(state.get("rewrite_count", 0))
+            original = state.get("original_output_verify")
+            if rewrites >= deps.settings.output_guard_max_rewrites:
+                if rewrites > 0 and isinstance(original, dict) and original:
+                    # The rewrite attempt failed too; report the original blocking rule.
+                    return {"verify": dict(original), "escalation_reason": "low_confidence"}
+                return {"verify": citation_verify, "escalation_reason": "low_confidence"}
+            log.info(
+                "output_guard_rewrite",
+                run_id=state.get("run_id"),
+                reason=check.reason or "invalid_citation",
+                attempt=rewrites + 1,
+            )
             return {
-                "verify": {
-                    "passed": False,
-                    "confidence": 0.0,
-                    "reasons": [check.reason or "invalid_citation"],
-                    "invalid_numbers": list(check.invalid_numbers),
-                },
-                "escalation_reason": "low_confidence",
+                "verify": {**citation_verify, "rewrite": True},
+                "rewrite_count": rewrites + 1,
+                "rewrite_feedback": [check.reason or "invalid_citation"],
+                "original_output_verify": (
+                    dict(original) if isinstance(original, dict) and original else citation_verify
+                ),
             }
         citations = [citation.as_dict() for citation in check.citations]
         cited_numbers = list(check.cited_numbers)
 
     verify_component = 1.0
     reasons: list[str] = []
-    violation = output_rule_violation(draft)
+    violation = output_rule_violation(draft, allowed_amounts=_allowed_amounts(state))
     if violation is not None:
         verify_component = 0.0
         reasons.append(violation)
@@ -866,11 +991,14 @@ async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         tool_results=tool_results,
         rerank_ground=deps.settings.t_ground_rerank,
     )
+    threshold = deps.settings.t_conf + (
+        deps.settings.guardrail_medium_margin if state.get("injection_risk") == "medium" else 0.0
+    )
     breakdown = combine(
         intent=intent_confidence,
         evidence=evidence,
         verify=verify_component,
-        threshold=deps.settings.t_conf,
+        threshold=threshold,
     )
     verify_payload: dict[str, Any] = {
         "passed": breakdown.passed,
@@ -881,6 +1009,46 @@ async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     }
     if policy_flow:
         verify_payload["citations"] = cited_numbers
+
+    if violation is not None:
+        # L6 output guard: never send a violating draft, even if the combined
+        # score would pass; rewrite once, then escalate (PRD 10.3).
+        verify_payload["passed"] = False
+        components = dict(verify_payload["components"])
+        components["passed"] = False
+        verify_payload["components"] = components
+        rewrites = int(state.get("rewrite_count", 0))
+        if rewrites < deps.settings.output_guard_max_rewrites:
+            log.info(
+                "output_guard_rewrite",
+                run_id=state.get("run_id"),
+                reason=violation,
+                attempt=rewrites + 1,
+            )
+            return {
+                "verify": {**verify_payload, "rewrite": True},
+                "rewrite_count": rewrites + 1,
+                "rewrite_feedback": [violation],
+                "original_output_verify": verify_payload,
+                "draft_pii_leak": violation == "pii_in_output",
+            }
+        log.warning(
+            "output_guard_blocked",
+            run_id=state.get("run_id"),
+            reason=violation,
+            rewrites=rewrites,
+        )
+        original = state.get("original_output_verify")
+        final_verify = (
+            dict(original)
+            if rewrites > 0 and isinstance(original, dict) and original
+            else verify_payload
+        )
+        return {
+            "verify": final_verify,
+            "escalation_reason": "low_confidence",
+            "draft_pii_leak": violation == "pii_in_output",
+        }
 
     if not breakdown.passed:
         log.info(
@@ -946,7 +1114,11 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
     if name == "sanitize":
         payload: dict[str, Any] = {
             "pii_masked": merged.get("pii_masked", 0),
+            "pii_degraded": bool(merged.get("pii_degraded", False)),
             "injection_flags": merged.get("injection_flags") or [],
+            "injection_score": merged.get("injection_score", 0.0),
+            "injection_risk": merged.get("injection_risk", "none"),
+            "injection_degraded": bool(merged.get("injection_degraded", False)),
             "text_chars": len(str(merged.get("user_text", ""))),
             "refused": merged.get("refused", False),
         }
@@ -955,6 +1127,7 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
             "intent": merged.get("intent"),
             "confidence": merged.get("confidence"),
             "sentiment": merged.get("sentiment"),
+            "injection_risk": merged.get("injection_risk", "none"),
             "escalation_reason": merged.get("escalation_reason"),
         }
     elif name == "tool_agent":
@@ -997,6 +1170,7 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
     elif name == "respond":
         payload = {
             "chars": len(str(merged.get("draft", ""))),
+            "rewrite_count": int(merged.get("rewrite_count", 0)),
             "escalation_reason": merged.get("escalation_reason"),
         }
     elif name == "verify":

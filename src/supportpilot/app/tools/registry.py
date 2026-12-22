@@ -133,13 +133,14 @@ class ToolRegistry:
         detail: str | None = None,
     ) -> None:
         duration_ms = int((time.perf_counter() - started) * 1000)
+        masked_args = mask_data(args_masked)
         result_masked = mask_data(result.to_model())
         if detail:
             result_masked["detail"] = detail
         await ctx.observer.record_tool_call(
             run_id=ctx.run_id,
             tool_name=name,
-            args_masked=args_masked,
+            args_masked=masked_args,
             result_masked=result_masked,
             outcome=result.outcome,
             deny_reason=result.reason if not result.ok else None,

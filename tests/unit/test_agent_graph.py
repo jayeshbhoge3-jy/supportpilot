@@ -267,7 +267,7 @@ async def test_low_confidence_is_escalated() -> None:
 
 async def test_pii_is_masked_before_the_model_sees_it() -> None:
     final, _, _ = await run_graph("My email is maya@example.com. Where is NL-10042?")
-    assert "[email]" in final["user_text"]
+    assert "<EMAIL_1>" in final["user_text"]
     assert "maya@example.com" not in final["user_text"]
     assert final["pii_masked"] == 1
 

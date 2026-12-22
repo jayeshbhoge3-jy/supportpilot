@@ -307,7 +307,8 @@ def test_invalid_or_missing_citations_escalate_without_leaking_the_draft(
         )
         assert escalation == [("low_confidence", "open")]
         verify = query(
-            "SELECT payload FROM agent_steps WHERE run_id = %s AND node = 'verify'",
+            "SELECT payload FROM agent_steps WHERE run_id = %s AND node = 'verify' "
+            "ORDER BY ordinal DESC LIMIT 1",
             (run_id,),
         )
         assert verify[0][0]["passed"] is False
