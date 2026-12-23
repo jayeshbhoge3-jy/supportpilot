@@ -24,6 +24,7 @@ web/out/
 web/coverage/
 web/test-results/
 web/playwright-report/
+web/AGENTS.md
 
 # Data and local state
 data/
