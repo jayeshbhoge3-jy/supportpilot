@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -14,13 +15,16 @@ from supportpilot.app.auth import (
     decode_admin_token,
     decode_customer_token,
 )
+from supportpilot.app.retrieval.ingest import IngestService
 from supportpilot.app.security.rate_limit import RateLimiter
 from supportpilot.app.services.chat_service import ChatService
 from supportpilot.app.services.escalation_service import EscalationService
 from supportpilot.config import Settings
 from supportpilot.logging import get_logger
+from supportpilot.ports.cache import CacheBackend
 from supportpilot.ports.chat import ChatStore
-from supportpilot.ports.retrieval import KbStore
+from supportpilot.ports.evals import EvalStore
+from supportpilot.ports.retrieval import KbStore, VectorIndex
 
 log = get_logger(__name__)
 
@@ -49,12 +53,37 @@ def get_rate_limiter(request: Request) -> RateLimiter:
     return request.app.state.rate_limiter  # type: ignore[no-any-return]
 
 
+def get_eval_store(request: Request) -> EvalStore:
+    return request.app.state.eval_store  # type: ignore[no-any-return]
+
+
+def get_ingest_service(request: Request) -> IngestService:
+    return request.app.state.ingest_service  # type: ignore[no-any-return]
+
+
+def get_vector_index(request: Request) -> VectorIndex:
+    return request.app.state.vector_index  # type: ignore[no-any-return]
+
+
+def get_cache_backend(request: Request) -> CacheBackend | None:
+    return getattr(request.app.state, "cache", None)
+
+
+def get_kb_reloader(request: Request) -> Callable[[], Awaitable[None]] | None:
+    return getattr(request.app.state, "reload_keyword_index", None)
+
+
 SettingsDep = Annotated[Settings, Depends(get_settings_dep)]
 StoreDep = Annotated[ChatStore, Depends(get_store)]
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
 KbStoreDep = Annotated[KbStore, Depends(get_kb_store)]
 EscalationServiceDep = Annotated[EscalationService, Depends(get_escalation_service)]
 RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
+EvalStoreDep = Annotated[EvalStore, Depends(get_eval_store)]
+IngestServiceDep = Annotated[IngestService, Depends(get_ingest_service)]
+VectorIndexDep = Annotated[VectorIndex, Depends(get_vector_index)]
+CacheBackendDep = Annotated[CacheBackend | None, Depends(get_cache_backend)]
+KbReloaderDep = Annotated[Callable[[], Awaitable[None]] | None, Depends(get_kb_reloader)]
 
 
 async def enforce_rate_limit(

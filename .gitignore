@@ -31,7 +31,9 @@ data/
 *.log
 .eval-cache/
 
-# Editors
+# Editors & local planning/interview notes
 .vscode/
 .idea/
 .DS_Store
+.planning/
+docs/SupportPilot_Project_and_Interview_Guide.docx

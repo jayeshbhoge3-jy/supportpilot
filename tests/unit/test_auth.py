@@ -27,6 +27,7 @@ def settings() -> Settings:
     return Settings(env="ci")
 
 
+@pytest.mark.req("FR-01")
 def test_issue_and_decode_round_trip(settings: Settings) -> None:
     token, expires_at = issue_customer_token(settings, CUSTOMER_ID, now=NOW)
     assert expires_at == NOW + timedelta(minutes=settings.jwt_ttl_minutes)

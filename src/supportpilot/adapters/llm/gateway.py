@@ -100,6 +100,10 @@ class Gateway:
         self._clock = clock
         self._rng = rng or random.Random()  # noqa: S311 - jitter, not cryptography
         self._clients: dict[tuple[str, str], AsyncOpenAI] = {}
+        self._failure_counts: dict[str, dict[str, int]] = {
+            name: {"rate_limit": 0, "server_error": 0, "timeout": 0}
+            for name in chains.provider_names()
+        }
 
     def _client(self, spec: ProviderSpec) -> AsyncOpenAI:
         key = (spec.name, spec.base_url)
@@ -160,6 +164,22 @@ class Gateway:
             await self.circuits.record_failure(provider)
         except Exception as exc:
             log.warning("circuit_backend_error", provider=provider, error=type(exc).__name__)
+
+    def _count_provider_failure(self, provider: str, exc: Exception, status: int | None) -> None:
+        if status == 429 or isinstance(exc, openai.RateLimitError):
+            kind = "rate_limit"
+        elif isinstance(exc, (openai.APITimeoutError, TimeoutError)):
+            kind = "timeout"
+        elif (status is not None and 500 <= status < 600) or isinstance(
+            exc, openai.InternalServerError
+        ):
+            kind = "server_error"
+        else:
+            return
+        counts = self._failure_counts.setdefault(
+            provider, {"rate_limit": 0, "server_error": 0, "timeout": 0}
+        )
+        counts[kind] += 1
 
     def _log(self, spec: ProviderSpec, attempt: int, outcome: str, **fields: Any) -> None:
         log.info(
@@ -251,6 +271,7 @@ class Gateway:
                         error=type(exc).__name__,
                         status_code=status,
                     )
+                    self._count_provider_failure(spec.name, exc, status)
                     await self._record_failure(spec.name)
                     if attempt < spec.max_attempts:
                         await self._sleep(backoff_seconds(attempt, _retry_after(exc), self._rng))
@@ -279,6 +300,7 @@ class Gateway:
                         error=type(exc).__name__,
                         status_code=status,
                     )
+                    self._count_provider_failure(spec.name, exc, status)
                     await self._record_failure(spec.name)
                     break  # non-retryable 4xx: try the next provider
 
@@ -362,6 +384,7 @@ class Gateway:
             except (TimeoutError, openai.OpenAIError) as exc:
                 latency = int((self._clock() - started) * 1000)
                 last_error = exc
+                status = _status_code(exc)
                 attempts.append(
                     AttemptRecord(
                         spec.name,
@@ -370,9 +393,10 @@ class Gateway:
                         "failed",
                         latency,
                         type(exc).__name__,
-                        status_code=_status_code(exc),
+                        status_code=status,
                     )
                 )
+                self._count_provider_failure(spec.name, exc, status)
                 await self._record_failure(spec.name)
                 self._log(
                     spec,
@@ -394,6 +418,13 @@ class Gateway:
             return
 
         raise ProviderChainExhausted(tier, tuple(attempts), last_error)
+
+    def provider_failure_counts(self) -> dict[str, dict[str, int]]:
+        return {provider: dict(counts) for provider, counts in self._failure_counts.items()}
+
+    def primary_provider(self) -> str | None:
+        specs = self.chains.get(Tier.AGENT)
+        return specs[0].name if specs else None
 
     async def provider_status(self) -> dict[str, str]:
         statuses: dict[str, str] = {}

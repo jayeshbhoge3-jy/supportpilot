@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import uuid
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from supportpilot.app.tools.base import ToolConfirmation, ToolContext
 from supportpilot.app.tools.registry import ToolRegistry
 from supportpilot.config import Settings
 from supportpilot.domain.policy import DEFAULT_POLICY, Policy
+from supportpilot.ports.cache import CacheBackend
 from supportpilot.ports.chat import RunObserver
 from supportpilot.ports.confirmations import ConfirmationsStore
 from supportpilot.ports.llm import LLMGateway
 from supportpilot.ports.retrieval import Retriever
+from supportpilot.ports.tracing import NoopTracer, Tracer
 
 
 class ToolContextFactory(Protocol):
@@ -38,3 +40,5 @@ class GraphDeps:
     confirmations: ConfirmationsStore | None = None
     policy: Policy = DEFAULT_POLICY
     retriever: Retriever | None = None
+    tracer: Tracer = field(default_factory=NoopTracer)
+    cache: CacheBackend | None = None

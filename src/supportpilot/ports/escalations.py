@@ -34,3 +34,7 @@ class EscalationStore(Protocol):
     async def resolve(
         self, escalation_id: uuid.UUID, admin_id: uuid.UUID, note: str, now: datetime
     ) -> EscalationView: ...
+
+    async def list_conversation_messages(
+        self, conversation_id: uuid.UUID
+    ) -> list[MessageView] | None: ...

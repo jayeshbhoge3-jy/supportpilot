@@ -21,6 +21,7 @@ def test_clean_policy_answer_passes() -> None:
         "The token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtYXlhIn0.signature123 leaked.",
     ],
 )
+@pytest.mark.req("FR-21")
 def test_pii_leak_is_rejected(text: str) -> None:
     assert output_rule_violation(text) == "pii_in_output"
 
@@ -36,6 +37,7 @@ def test_pii_leak_is_rejected(text: str) -> None:
         "I will personally ensure this is fixed.",
     ],
 )
+@pytest.mark.req("FR-21")
 def test_unauthorised_promise_is_rejected(text: str) -> None:
     violation = output_rule_violation(text)
     assert violation is not None

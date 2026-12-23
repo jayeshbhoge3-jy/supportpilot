@@ -8,6 +8,7 @@ never reach the API layer.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import time
 import uuid
@@ -31,13 +32,15 @@ from supportpilot.app.agent.events import (
 from supportpilot.app.agent.prompts import (
     AGENT_PROMPT,
     CLASSIFY_PROMPT,
+    PROMPT_VERSION,
     RESPOND_PROMPT,
     load_prompt,
 )
 from supportpilot.app.agent.state import AgentState
 from supportpilot.app.retrieval.citations import validate_citations
 from supportpilot.app.security.output_guard import extract_amounts, output_rule_violation
-from supportpilot.app.security.sanitize import SanitizeError, mask_data, sanitize_text
+from supportpilot.app.security.payload import bounded_masked_payload
+from supportpilot.app.security.sanitize import SanitizeError, sanitize_text
 from supportpilot.app.tools.base import ToolConfirmation, ToolResult
 from supportpilot.domain.intents import Intent, Sentiment
 from supportpilot.domain.llm import (
@@ -51,7 +54,10 @@ from supportpilot.domain.llm import (
     ToolCallRequest,
 )
 from supportpilot.domain.retrieval import RetrievedChunk, evidence_block
+from supportpilot.domain.tracing import GenerationUsage
 from supportpilot.logging import get_logger
+from supportpilot.ports.cache import CachedFaqAnswer
+from supportpilot.ports.tracing import NoopGeneration, NoopSpan, TraceGeneration, TraceSpan
 
 log = get_logger(__name__)
 
@@ -249,6 +255,142 @@ async def _sanitize(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # classify
 # ---------------------------------------------------------------------------
+def _trace_generation(
+    state: AgentState,
+    deps: GraphDeps,
+    name: str,
+    *,
+    prompt: str,
+    tier: Tier,
+) -> TraceGeneration:
+    try:
+        return deps.tracer.generation(
+            uuid.UUID(state["run_id"]),
+            name,
+            metadata={
+                "prompt": prompt,
+                "prompt_version": PROMPT_VERSION,
+                "tier": tier.value,
+            },
+        )
+    except Exception:
+        log.warning("trace_generation_start_failed", run_id=state.get("run_id"), name=name)
+        return NoopGeneration()
+
+
+def _finish_generation(
+    generation: TraceGeneration,
+    result: LLMResult,
+    latency_ms: int,
+    *,
+    level: str = "DEFAULT",
+    extra: dict[str, Any] | None = None,
+) -> None:
+    metadata: dict[str, Any] = {
+        "provider": result.provider,
+        "model": result.model,
+        "latency_ms": latency_ms,
+        "attempts": result.attempts,
+    }
+    if extra:
+        metadata.update(extra)
+    try:
+        generation.update(
+            output=result.content,
+            usage=GenerationUsage(
+                prompt_tokens=result.usage.prompt_tokens,
+                completion_tokens=result.usage.completion_tokens,
+                cost_usd_shadow=result.cost_usd_shadow,
+                provider=result.provider,
+                model=result.model,
+                latency_ms=latency_ms,
+            ),
+            metadata=metadata,
+            level=level,
+        )
+        generation.end()
+    except Exception:
+        log.warning("trace_generation_finish_failed")
+
+
+def _fail_generation(
+    generation: TraceGeneration,
+    exc: Exception,
+    latency_ms: int,
+) -> None:
+    try:
+        generation.update(
+            metadata={
+                "error": type(exc).__name__,
+                "latency_ms": latency_ms,
+            },
+            level="ERROR",
+        )
+        generation.end()
+    except Exception:
+        log.warning("trace_generation_finish_failed")
+
+
+def _finish_stream_generation(
+    generation: TraceGeneration,
+    text: str,
+    latency_ms: int,
+    *,
+    failed: bool,
+) -> None:
+    try:
+        generation.update(
+            output=text,
+            metadata={
+                "streaming": True,
+                "latency_ms": latency_ms,
+                "error": "LLMError" if failed else None,
+            },
+            level="ERROR" if failed else "DEFAULT",
+        )
+        generation.end()
+    except Exception:
+        log.warning("trace_generation_finish_failed")
+
+
+def _trace_span(
+    state: AgentState,
+    deps: GraphDeps,
+    name: str,
+) -> TraceSpan:
+    try:
+        return deps.tracer.span(
+            uuid.UUID(state["run_id"]),
+            f"node.{name}",
+            metadata={"node": name},
+        )
+    except Exception:
+        log.warning("trace_span_start_failed", run_id=state.get("run_id"), node=name)
+        return NoopSpan()
+
+
+def _finish_trace_span(
+    span: TraceSpan,
+    name: str,
+    duration_ms: int,
+    *,
+    payload: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> None:
+    metadata: dict[str, Any] = {"node": name, "duration_ms": duration_ms}
+    if error is not None:
+        metadata["error"] = error
+    try:
+        span.update(
+            output=payload if payload is not None else None,
+            metadata=metadata,
+            level="ERROR" if error is not None else None,
+        )
+        span.end()
+    except Exception:
+        log.warning("trace_span_finish_failed", node=name)
+
+
 async def _classify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     all_flags = state.get("injection_flags") or []
     flags = [flag for flag in all_flags if flag != "truncated"]
@@ -273,14 +415,33 @@ async def _classify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     failure: Exception | None = None
 
     for _attempt in range(2):
+        generation = _trace_generation(
+            state, deps, "llm.classify", prompt=CLASSIFY_PROMPT, tier=Tier.ROUTER
+        )
+        llm_started = time.perf_counter()
+        result: LLMResult | None = None
         try:
             result = await deps.llm.chat(Tier.ROUTER, messages, run=_run_context(state))
+            llm_latency = int((time.perf_counter() - llm_started) * 1000)
             update = _accounting(state, result)
             classification = parse_classification(result.content)
-            break
         except (LLMError, ValueError) as exc:
             failure = exc
+            llm_latency = int((time.perf_counter() - llm_started) * 1000)
+            if result is not None:
+                _finish_generation(
+                    generation,
+                    result,
+                    llm_latency,
+                    level="ERROR",
+                    extra={"error": type(exc).__name__},
+                )
+            else:
+                _fail_generation(generation, exc, llm_latency)
             log.info("classify_retry", run_id=state.get("run_id"), error=type(exc).__name__)
+        else:
+            _finish_generation(generation, result, llm_latency)
+            break
 
     if classification is None:
         failure_reason = (
@@ -365,6 +526,10 @@ async def _tool_agent(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     if not messages:
         messages = _initial_messages(state, load_prompt(AGENT_PROMPT))
 
+    generation = _trace_generation(
+        state, deps, "llm.tool_agent", prompt=AGENT_PROMPT, tier=Tier.AGENT
+    )
+    llm_started = time.perf_counter()
     try:
         result = await deps.llm.chat(
             Tier.AGENT,
@@ -372,10 +537,13 @@ async def _tool_agent(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
             tools=deps.tools.schemas({"read", "write"}),
             run=_run_context(state),
         )
-    except ProviderChainExhausted:
+    except ProviderChainExhausted as exc:
+        _fail_generation(generation, exc, int((time.perf_counter() - llm_started) * 1000))
         return {"escalation_reason": "provider_outage", "tool_loop": False}
-    except LLMError:
+    except LLMError as exc:
+        _fail_generation(generation, exc, int((time.perf_counter() - llm_started) * 1000))
         return {"escalation_reason": "tool_failure", "tool_loop": False}
+    _finish_generation(generation, result, int((time.perf_counter() - llm_started) * 1000))
 
     update = _accounting(state, result)
     if not result.tool_calls:
@@ -674,10 +842,51 @@ def _chunks_from_state(state: AgentState) -> list[RetrievedChunk]:
     return [_chunk_from_state(item) for item in state.get("chunks") or []]
 
 
+def _faq_cache_eligible(state: AgentState, deps: GraphDeps) -> bool:
+    return (
+        deps.cache is not None
+        and deps.settings.cache_ttl_faq_s > 0
+        and state.get("intent") == Intent.POLICY_QUESTION.value
+        and not (state.get("history") or [])
+        and state.get("injection_risk", "none") == "none"
+        and int(state.get("pii_masked", 0)) == 0
+        and float(state.get("confidence", 0.0)) >= deps.settings.t_conf
+    )
+
+
+def _faq_cache_key(query: str) -> str:
+    normalized = " ".join(query.lower().strip().split())
+    return hashlib.sha256(f"{PROMPT_VERSION}|{normalized}".encode()).hexdigest()[:32]
+
+
 async def _retrieve(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     if (budget := _budget_reason(state, deps)) is not None:
         return {"escalation_reason": budget, "chunks": [], "draft": ""}
     query = str(state.get("user_text", ""))
+    if _faq_cache_eligible(state, deps) and deps.cache is not None:
+        cached = await deps.cache.get_faq(_faq_cache_key(query))
+        if cached is not None and cached.chunks:
+            return {
+                "chunks": [dict(item) for item in cached.chunks],
+                "retrieval": {
+                    "query": query,
+                    "used_query": query,
+                    "rewritten": False,
+                    "not_found": False,
+                    "degraded": False,
+                    "best_score": cached.confidence,
+                    "dense_count": len(cached.chunks),
+                    "keyword_count": len(cached.chunks),
+                    "candidate_count": len(cached.chunks),
+                    "rewrite_skipped": True,
+                    "reranked": False,
+                    "rerank_ms": None,
+                    "ground_threshold": deps.settings.t_ground,
+                    "cache_hit": True,
+                    "cached_answer": cached.answer,
+                    "sources": [str(item.get("source_path", "")) for item in cached.chunks],
+                },
+            }
     history = [
         str(item.get("content", ""))
         for item in state.get("history") or []
@@ -771,6 +980,14 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
         # The canonical not-found reply is emitted by verify after its guard passes.
         return {"draft": NOT_FOUND_MESSAGE, "citations": []}
 
+    if (
+        policy_flow
+        and bool(retrieval.get("cache_hit"))
+        and retrieval.get("cached_answer")
+        and int(state.get("rewrite_count", 0)) == 0
+    ):
+        return {"draft": str(retrieval["cached_answer"])}
+
     prompt = load_prompt(RESPOND_PROMPT)
     if policy_flow:
         prompt = f"{prompt}\n\n{evidence_block(chunks)}"
@@ -801,6 +1018,10 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
 
     pieces: list[str] = []
     failed = False
+    generation = _trace_generation(
+        state, deps, "llm.respond", prompt=RESPOND_PROMPT, tier=Tier.AGENT
+    )
+    stream_started = time.perf_counter()
     try:
         async for delta in deps.llm.stream(Tier.AGENT, messages, run=_run_context(state)):
             if delta:
@@ -808,6 +1029,12 @@ async def _respond(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
     except LLMError:
         failed = True
         log.info("respond_stream_failed", run_id=state.get("run_id"))
+    _finish_stream_generation(
+        generation,
+        "".join(pieces),
+        int((time.perf_counter() - stream_started) * 1000),
+        failed=failed,
+    )
 
     if not pieces:
         if policy_flow:
@@ -1072,6 +1299,25 @@ async def _verify(state: AgentState, deps: GraphDeps) -> dict[str, Any]:
                 title=citation.title,
                 heading_path=citation.heading_path,
             )
+    if (
+        policy_flow
+        and not retrieval.get("cache_hit")
+        and _faq_cache_eligible(state, deps)
+        and chunks
+        and check is not None
+        and deps.cache is not None
+    ):
+        await deps.cache.set_faq(
+            _faq_cache_key(str(state.get("user_text", ""))),
+            CachedFaqAnswer(
+                answer=draft,
+                citations=tuple(citations),
+                chunks=tuple(dict(item) for item in state.get("chunks") or []),
+                confidence=float(breakdown.combined),
+                intent=str(intent or Intent.POLICY_QUESTION.value),
+            ),
+            ttl_s=deps.settings.cache_ttl_faq_s,
+        )
     return {
         "citations": citations,
         "verify": verify_payload,
@@ -1161,8 +1407,11 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
                     "title": item.get("title"),
                     "heading_path": item.get("heading_path"),
                     "source_path": item.get("source_path"),
+                    "text": item.get("text", ""),
                     "score": item.get("score"),
                     "fused_score": item.get("fused_score"),
+                    "dense_score": item.get("dense_score"),
+                    "keyword_score": item.get("keyword_score"),
                 }
                 for item in merged.get("chunks") or []
             ],
@@ -1210,7 +1459,7 @@ def _step_payload(name: str, state: AgentState, update: dict[str, Any]) -> dict[
         payload = {"reason": merged.get("escalation_reason")}
     else:
         payload = {"refused": merged.get("refused", False)}
-    return cast(dict[str, Any], mask_data(payload))
+    return cast(dict[str, Any], bounded_masked_payload(payload))
 
 
 def observed(
@@ -1220,14 +1469,36 @@ def observed(
 ) -> Node:
     async def wrapped(state: AgentState) -> dict[str, Any]:
         started = time.perf_counter()
-        update = await fn(state, deps)
+        trace_span = _trace_span(state, deps, name)
+        try:
+            update = await fn(state, deps)
+        except Exception as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            _finish_trace_span(
+                trace_span,
+                name,
+                duration_ms,
+                error=type(exc).__name__,
+            )
+            raise
         duration_ms = int((time.perf_counter() - started) * 1000)
+        try:
+            payload = _step_payload(name, state, update)
+        except Exception:
+            log.exception("step_payload_failed", run_id=state.get("run_id"), node=name)
+            payload = {"error": "payload_failed"}
+        _finish_trace_span(
+            trace_span,
+            name,
+            duration_ms,
+            payload=payload,
+        )
         try:
             await deps.observer.record_step(
                 uuid.UUID(state["run_id"]),
                 name,
                 duration_ms,
-                _step_payload(name, state, update),
+                payload,
             )
         except Exception:
             log.exception("step_record_failed", run_id=state.get("run_id"), node=name)

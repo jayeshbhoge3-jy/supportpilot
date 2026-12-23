@@ -22,14 +22,23 @@ from supportpilot.adapters.db.models import (
     ToolCall,
 )
 from supportpilot.adapters.db.repositories import ConversationsRepo, CustomersRepo
+from supportpilot.app.guardrails.pii import mask_data
+from supportpilot.app.security.payload import bounded_masked_payload
 from supportpilot.domain.chat import (
     ConversationClosedError,
     ConversationUpdates,
     ConversationView,
     CustomerSummary,
     EscalationView,
+    InvalidCursorError,
     MessageView,
+    RunChunkView,
+    RunDetailView,
     RunOutcome,
+    RunScoresView,
+    RunStepView,
+    RunSummaryView,
+    RunToolCallView,
     TurnStart,
 )
 from supportpilot.domain.confirmations import ConfirmationView
@@ -87,9 +96,149 @@ def _encode_cursor(updated_at: datetime, conversation_id: uuid.UUID) -> str:
 
 
 def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
-    raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
-    payload = json.loads(raw)
-    return datetime.fromisoformat(str(payload["updated_at"])), uuid.UUID(str(payload["id"]))
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+        payload = json.loads(raw)
+        return datetime.fromisoformat(str(payload["updated_at"])), uuid.UUID(str(payload["id"]))
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise InvalidCursorError("invalid pagination cursor") from exc
+
+
+def _encode_run_cursor(started_at: datetime, run_id: uuid.UUID) -> str:
+    payload = json.dumps(
+        {"started_at": started_at.isoformat(), "id": str(run_id)},
+        separators=(",", ":"),
+    )
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
+
+
+def _decode_run_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+        payload = json.loads(raw)
+        return datetime.fromisoformat(str(payload["started_at"])), uuid.UUID(str(payload["id"]))
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise InvalidCursorError("invalid pagination cursor") from exc
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _masked_dict(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        value = {} if value is None else {"value": mask_data(value)}
+    masked = mask_data(dict(value))
+    return masked if isinstance(masked, dict) else {"value": masked}
+
+
+def _float_or_none(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _str_or_none(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
+def _run_summary(row: AgentRun) -> RunSummaryView:
+    return RunSummaryView(
+        id=row.id,
+        conversation_id=row.conversation_id,
+        status=row.status,
+        intent=row.intent,
+        confidence=float(row.confidence) if row.confidence is not None else None,
+        sentiment=row.sentiment,
+        escalated=bool(row.escalated),
+        prompt_tokens=int(row.prompt_tokens or 0),
+        completion_tokens=int(row.completion_tokens or 0),
+        cost_usd_shadow=row.cost_usd_shadow if row.cost_usd_shadow is not None else Decimal("0"),
+        ttft_ms=row.ttft_ms,
+        latency_ms=row.latency_ms,
+        config_hash=row.config_hash or "",
+        langfuse_trace_id=row.langfuse_trace_id,
+        error_code=row.error_code,
+        started_at=row.started_at,
+        ended_at=row.ended_at,
+    )
+
+
+def _run_detail(
+    row: AgentRun,
+    steps: list[AgentStep],
+    tool_calls: list[ToolCall],
+) -> RunDetailView:
+    summary = _run_summary(row)
+    step_views: list[RunStepView] = []
+    chunk_payloads: list[Any] = []
+    verify_payload: dict[str, Any] | None = None
+    for step in steps:
+        payload = _masked_dict(step.payload)
+        step_views.append(
+            RunStepView(
+                ordinal=step.ordinal,
+                node=step.node,
+                duration_ms=step.duration_ms,
+                payload=payload,
+            )
+        )
+        if step.node == "retrieve" and isinstance(payload.get("chunks"), list):
+            chunk_payloads = list(payload["chunks"])
+        if step.node == "verify":
+            verify_payload = payload
+
+    chunks: list[RunChunkView] = []
+    for item in chunk_payloads:
+        if not isinstance(item, dict):
+            continue
+        masked = mask_data(item)
+        if not isinstance(masked, dict):
+            continue
+        chunks.append(
+            RunChunkView(
+                chunk_id=_str_or_none(masked.get("chunk_id")),
+                title=_str_or_none(masked.get("title")),
+                heading_path=_str_or_none(masked.get("heading_path")),
+                source_path=_str_or_none(masked.get("source_path")),
+                text=str(masked.get("text") or ""),
+                score=_float_or_none(masked.get("score")),
+                fused_score=_float_or_none(masked.get("fused_score")),
+                dense_score=_float_or_none(masked.get("dense_score")),
+                keyword_score=_float_or_none(masked.get("keyword_score")),
+            )
+        )
+
+    verify = verify_payload or {}
+    scores = RunScoresView(
+        c_intent=_float_or_none(verify.get("c_intent")),
+        c_evidence=_float_or_none(verify.get("c_evidence")),
+        c_verify=_float_or_none(verify.get("c_verify")),
+        combined=_float_or_none(verify.get("combined")),
+    )
+    tools = [
+        RunToolCallView(
+            tool_name=call.tool_name,
+            outcome=call.outcome,
+            duration_ms=call.duration_ms,
+            deny_reason=call.deny_reason,
+            args_masked=_masked_dict(call.args_masked),
+            result_masked=(
+                _masked_dict(call.result_masked) if call.result_masked is not None else None
+            ),
+        )
+        for call in tool_calls
+    ]
+    return RunDetailView(
+        **summary.__dict__,
+        steps=tuple(step_views),
+        tool_calls=tuple(tools),
+        chunks=tuple(chunks),
+        scores=scores,
+    )
 
 
 class DbChatStore:
@@ -134,10 +283,7 @@ class DbChatStore:
         async with self._factory() as session:
             stmt = select(Conversation).where(Conversation.customer_id == customer_id)
             if cursor:
-                try:
-                    updated_at, conversation_id = _decode_cursor(cursor)
-                except (ValueError, KeyError, json.JSONDecodeError):
-                    updated_at, conversation_id = datetime.now(UTC), uuid.UUID(int=0)
+                updated_at, conversation_id = _decode_cursor(cursor)
                 stmt = stmt.where(
                     (Conversation.updated_at < updated_at)
                     | (
@@ -260,7 +406,7 @@ class DbChatStore:
                 select(Message)
                 .where(Message.conversation_id == conversation_id)
                 .order_by(Message.created_at.desc(), Message.id.desc())
-                .limit(8)
+                .limit(24)
             )
             history = list((await session.execute(history_stmt)).scalars())
             history.reverse()
@@ -300,6 +446,7 @@ class DbChatStore:
                 history=tuple(_message_view(message) for message in history),
                 started_at=run.started_at,
                 recent_sentiments=recent_sentiments,
+                conversation_summary=conversation.summary,
             )
 
     async def finish_run(
@@ -342,8 +489,11 @@ class DbChatStore:
             run.ttft_ms = outcome.ttft_ms
             run.latency_ms = outcome.latency_ms
             run.tier_models = outcome.tier_models
+            run.langfuse_trace_id = outcome.langfuse_trace_id
             run.ended_at = now
             conversation.updated_at = now
+            if outcome.conversation_summary is not None:
+                conversation.summary = outcome.conversation_summary
 
             escalation_view: EscalationView | None = None
             if outcome.escalation is not None:
@@ -369,7 +519,14 @@ class DbChatStore:
 
             return escalation_view
 
-    async def fail_run(self, run_id: uuid.UUID, *, error_code: str, latency_ms: int) -> None:
+    async def fail_run(
+        self,
+        run_id: uuid.UUID,
+        *,
+        error_code: str,
+        latency_ms: int,
+        langfuse_trace_id: str | None = None,
+    ) -> None:
         async with self._factory() as session, session.begin():
             run = await session.get(AgentRun, run_id)
             if run is None:
@@ -377,7 +534,74 @@ class DbChatStore:
             run.status = "failed"
             run.error_code = error_code
             run.latency_ms = latency_ms
+            if langfuse_trace_id is not None:
+                run.langfuse_trace_id = langfuse_trace_id
             run.ended_at = datetime.now(UTC)
+
+    async def list_runs(
+        self,
+        *,
+        status: str | None = None,
+        intent: str | None = None,
+        escalated: bool | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[RunSummaryView], str | None]:
+        limit = max(1, min(limit, 100))
+        async with self._factory() as session:
+            stmt = select(AgentRun)
+            if status is not None:
+                stmt = stmt.where(AgentRun.status == status)
+            if intent is not None:
+                stmt = stmt.where(AgentRun.intent == intent)
+            if escalated is not None:
+                stmt = stmt.where(AgentRun.escalated.is_(escalated))
+            if since is not None:
+                stmt = stmt.where(AgentRun.started_at >= _aware(since))
+            if until is not None:
+                stmt = stmt.where(AgentRun.started_at <= _aware(until))
+            if cursor:
+                started_at, run_id = _decode_run_cursor(cursor)
+                started_at = _aware(started_at)
+                stmt = stmt.where(
+                    (AgentRun.started_at < started_at)
+                    | ((AgentRun.started_at == started_at) & (AgentRun.id < run_id))
+                )
+            stmt = stmt.order_by(AgentRun.started_at.desc(), AgentRun.id.desc())
+            rows = list((await session.execute(stmt.limit(limit + 1))).scalars())
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            next_cursor = (
+                _encode_run_cursor(rows[-1].started_at, rows[-1].id) if has_more and rows else None
+            )
+            return ([_run_summary(row) for row in rows], next_cursor)
+
+    async def get_run(self, run_id: uuid.UUID) -> RunDetailView | None:
+        async with self._factory() as session:
+            row = await session.get(AgentRun, run_id)
+            if row is None:
+                return None
+            steps = list(
+                (
+                    await session.execute(
+                        select(AgentStep)
+                        .where(AgentStep.run_id == run_id)
+                        .order_by(AgentStep.ordinal)
+                    )
+                ).scalars()
+            )
+            tool_calls = list(
+                (
+                    await session.execute(
+                        select(ToolCall)
+                        .where(ToolCall.run_id == run_id)
+                        .order_by(ToolCall.created_at, ToolCall.id)
+                    )
+                ).scalars()
+            )
+            return _run_detail(row, steps, tool_calls)
 
 
 class DbRunObserver:
@@ -394,6 +618,9 @@ class DbRunObserver:
         payload: dict[str, Any],
     ) -> None:
         try:
+            safe_payload = bounded_masked_payload(payload)
+            if not isinstance(safe_payload, dict):
+                safe_payload = {"payload": safe_payload}
             async with self._factory() as session, session.begin():
                 max_stmt = select(func.coalesce(func.max(AgentStep.ordinal), 0)).where(
                     AgentStep.run_id == run_id
@@ -406,7 +633,7 @@ class DbRunObserver:
                         node=node,
                         started_at=datetime.now(UTC),
                         duration_ms=duration_ms,
-                        payload=payload,
+                        payload=safe_payload,
                     )
                 )
         except Exception:
@@ -423,13 +650,24 @@ class DbRunObserver:
         duration_ms: int,
     ) -> None:
         try:
+            safe_args = bounded_masked_payload(args_masked)
+            if not isinstance(safe_args, dict):
+                safe_args = {"payload": safe_args}
+            safe_result: dict[str, Any] | None = None
+            if result_masked is not None:
+                bounded_result = bounded_masked_payload(result_masked)
+                safe_result = (
+                    bounded_result
+                    if isinstance(bounded_result, dict)
+                    else {"payload": bounded_result}
+                )
             async with self._factory() as session, session.begin():
                 session.add(
                     ToolCall(
                         run_id=run_id,
                         tool_name=tool_name,
-                        args_masked=args_masked,
-                        result_masked=result_masked,
+                        args_masked=safe_args,
+                        result_masked=safe_result,
                         outcome=outcome,
                         deny_reason=deny_reason,
                         duration_ms=duration_ms,

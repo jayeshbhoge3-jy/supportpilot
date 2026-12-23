@@ -22,6 +22,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src
       - run: uv run lint-imports
+      - run: uv run python scripts/check_traceability.py
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -66,9 +67,29 @@ jobs:
       - run: uv run python -m supportpilot.cli.ingest
       - run: uv run pytest -m "not live" --cov=supportpilot --cov-fail-under=80
       - run: uv run python -m evals.rerank_ablation --no-write
-      - name: Adversarial subset (PR/push gate)
+      - name: Adversarial subset + deterministic golden gate (PR/push)
         if: github.event_name != 'schedule'
-        run: uv run python -m evals.adversarial_suite --subset --no-write
-      - name: Adversarial full suite (nightly)
+        run: |
+          uv run python -m evals.adversarial_suite --subset --no-write
+          uv run python -m evals.run --suite deterministic --compare evals/baseline.json --fail-on-regression --no-write
+      - name: Full golden + adversarial suite (nightly)
         if: github.event_name == 'schedule'
-        run: uv run python -m evals.adversarial_suite --no-write
+        run: |
+          uv run python -m evals.adversarial_suite --no-write
+          uv run python -m evals.run --suite deterministic --adversarial --compare evals/baseline.json --fail-on-regression
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build

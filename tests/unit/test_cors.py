@@ -10,6 +10,7 @@ from supportpilot.api.main import create_app
 from supportpilot.config import Settings
 
 
+@pytest.mark.req("NFR-05")
 def test_default_cors_is_exact_allow_list_without_wildcards() -> None:
     settings = Settings(env="ci")
     assert settings.cors_origins == ["http://localhost:3000"]
@@ -22,14 +23,18 @@ def test_default_cors_is_exact_allow_list_without_wildcards() -> None:
     assert cors.kwargs["allow_credentials"] is True
     assert "*" not in cors.kwargs["allow_methods"]
     assert "*" not in cors.kwargs["allow_headers"]
-    assert set(cors.kwargs["allow_methods"]) == {"GET", "POST", "OPTIONS"}
+    assert set(cors.kwargs["allow_methods"]) == {"GET", "POST", "DELETE", "OPTIONS"}
     assert "Authorization" in cors.kwargs["allow_headers"]
     assert "Idempotency-Key" in cors.kwargs["allow_headers"]
 
 
-def test_cors_origins_parses_comma_separated_exact_origins() -> None:
+def test_cors_origins_parses_comma_separated_exact_origins(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(env="ci", cors_origins="https://app.example.com, http://localhost:3000")
     assert settings.cors_origins == ["https://app.example.com", "http://localhost:3000"]
+
+    monkeypatch.setenv("CORS_ORIGINS", "http://localhost:3000,https://support.example.com")
+    from_env = Settings(env="ci")
+    assert from_env.cors_origins == ["http://localhost:3000", "https://support.example.com"]
 
 
 @pytest.mark.parametrize(
@@ -41,6 +46,7 @@ def test_cors_rejects_wildcards(value: str) -> None:
         Settings(env="ci", cors_origins=value)
 
 
+@pytest.mark.req("NFR-05")
 def test_production_requires_cors_origins_and_secrets() -> None:
     with pytest.raises(ValidationError, match="CORS_ORIGINS"):
         Settings(

@@ -15,6 +15,7 @@ from supportpilot.app.agent.confidence import (
 )
 
 
+@pytest.mark.req("FR-11")
 def test_combine_uses_documented_weights_and_threshold() -> None:
     breakdown = combine(intent=0.9, evidence=0.85, verify=1.0)
     assert isinstance(breakdown, ConfidenceBreakdown)

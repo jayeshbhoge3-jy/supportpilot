@@ -11,11 +11,12 @@ resumed stream finishes the run exactly once.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 import uuid
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -25,7 +26,7 @@ from langgraph.types import Command
 
 from supportpilot.app.agent.events import as_sse
 from supportpilot.app.agent.nodes import ESCALATION_MESSAGES
-from supportpilot.app.agent.prompts import config_fingerprint
+from supportpilot.app.agent.prompts import PROMPT_VERSION, config_fingerprint
 from supportpilot.app.agent.state import AgentState
 from supportpilot.app.security.sanitize import sanitize_text
 from supportpilot.config import Settings
@@ -35,9 +36,12 @@ from supportpilot.domain.chat import (
     MessageView,
     RunOutcome,
 )
+from supportpilot.domain.tracing import TraceContext
 from supportpilot.logging import get_logger
+from supportpilot.ports.cache import DailyBudgetStore, NoopDailyBudgetStore
 from supportpilot.ports.chat import ChatStore
 from supportpilot.ports.confirmations import ConfirmationsStore
+from supportpilot.ports.tracing import NoopTracer, Tracer
 
 log = get_logger(__name__)
 
@@ -52,6 +56,10 @@ class ConversationClosed(Exception):
     """The conversation no longer accepts messages."""
 
 
+class DailyBudgetExceeded(Exception):
+    """The daily demo token budget has been reached (PRD FR-34)."""
+
+
 @dataclass(frozen=True)
 class StartedTurn:
     customer_id: uuid.UUID
@@ -60,6 +68,7 @@ class StartedTurn:
     run_id: uuid.UUID
     started_at: Any
     state: AgentState
+    conversation_summary: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +88,41 @@ class PreparedConfirmation:
     outcome: str
     turn: ConfirmationTurn | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
+
+
+def build_rolling_summary(
+    history: Sequence[MessageView],
+    *,
+    existing_summary: str | None = None,
+    keep_recent: int = 6,
+    max_summary_chars: int = 600,
+) -> tuple[str | None, list[dict[str, str]]]:
+    """Keep recent turns verbatim and compress older masked turns (PRD FR-04)."""
+    messages = list(history)
+    if len(messages) <= keep_recent:
+        return existing_summary, _history_for_model(tuple(messages))
+
+    older = messages[:-keep_recent]
+    recent = messages[-keep_recent:]
+    snippets: list[str] = []
+    if existing_summary:
+        snippets.append(existing_summary.strip())
+    for item in older:
+        prefix = "U" if item.role == "user" else "A"
+        compact = " ".join(item.content.split())
+        if len(compact) > 100:
+            compact = compact[:97] + "..."
+        snippets.append(f"{prefix}: {compact}")
+
+    combined = " | ".join(part for part in snippets if part)
+    if len(combined) > max_summary_chars:
+        combined = "..." + combined[-(max_summary_chars - 3) :]
+    recent_model = _history_for_model(tuple(recent))
+    model_history = [
+        {"role": "system", "content": f"Conversation summary so far:\n{combined}"},
+        *recent_model,
+    ]
+    return combined, model_history
 
 
 def _history_for_model(history: tuple[MessageView, ...]) -> list[dict[str, str]]:
@@ -124,6 +168,7 @@ def _run_outcome(
     *,
     ttft_ms: int | None,
     latency_ms: int,
+    conversation_summary: str | None = None,
 ) -> RunOutcome:
     reason = final_state.get("escalation_reason")
     refused = bool(final_state.get("refused"))
@@ -160,6 +205,7 @@ def _run_outcome(
             dict(item) for item in final_state.get("citations") or [] if isinstance(item, dict)
         ),
         escalation=escalation,
+        conversation_summary=conversation_summary,
     )
 
 
@@ -170,11 +216,16 @@ class ChatService:
         graph: CompiledStateGraph[AgentState, None, AgentState, AgentState],
         store: ChatStore,
         confirmations: ConfirmationsStore,
+        tracer: Tracer | None = None,
+        daily_budget: DailyBudgetStore | None = None,
     ) -> None:
         self._settings = settings
         self._graph = graph
         self._store = store
         self._confirmations = confirmations
+        self._tracer = tracer or NoopTracer()
+        self._daily_budget = daily_budget or NoopDailyBudgetStore()
+        self._trace_ids: dict[uuid.UUID, str] = {}
 
     @staticmethod
     def _config(run_id: uuid.UUID) -> dict[str, Any]:
@@ -192,23 +243,38 @@ class ChatService:
             use_presidio=self._settings.pii_use_presidio,
             ner_enabled=self._settings.pii_ner_enabled,
         )
+        if self._settings.daily_token_budget > 0 and await self._daily_budget.is_budget_exceeded(
+            self._settings.daily_token_budget
+        ):
+            raise DailyBudgetExceeded("daily token budget reached")
         customer = await self._store.get_customer(customer_id)
         if customer is None:
             raise ConversationNotFound("customer not found")
+        config_hash = config_fingerprint(self._settings)
         try:
             started = await self._store.start_turn(
                 customer_id,
                 conversation_id,
                 sanitized.text,
-                config_hash=config_fingerprint(self._settings),
+                config_hash=config_hash,
             )
         except ConversationClosedError as exc:
             raise ConversationClosed("conversation is closed") from exc
         if started is None:
             raise ConversationNotFound("conversation not found")
+        self._start_trace(
+            run_id=started.run_id,
+            conversation_id=conversation_id,
+            customer_id=customer_id,
+            config_hash=config_hash,
+        )
 
         # A new message supersedes any card still waiting for a decision.
         await self._confirmations.expire_pending(conversation_id, datetime.now(UTC))
+        rolling_summary, history_messages = build_rolling_summary(
+            started.history,
+            existing_summary=started.conversation_summary,
+        )
 
         state: AgentState = {
             "customer_id": str(customer_id),
@@ -223,7 +289,7 @@ class ChatService:
             "injection_score": sanitized.injection_score,
             "injection_risk": sanitized.injection_risk,
             "injection_degraded": sanitized.injection_degraded,
-            "history": _history_for_model(started.history),
+            "history": history_messages,
             "intent": "",
             "confidence": 0.0,
             "sentiment": "",
@@ -264,6 +330,7 @@ class ChatService:
             run_id=started.run_id,
             started_at=started.started_at,
             state=state,
+            conversation_summary=rolling_summary,
         )
 
     async def stream_turn(self, turn: StartedTurn) -> AsyncIterator[dict[str, str]]:
@@ -297,7 +364,20 @@ class ChatService:
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         if awaiting_confirmation:
-            # The run stays open until /confirm resumes the checkpoint.
+            pre_tokens = int(final_state.get("prompt_tokens", 0)) + int(
+                final_state.get("completion_tokens", 0)
+            )
+            if pre_tokens > 0:
+                await self._daily_budget.record_tokens(pre_tokens)
+            # Close the pre-interrupt trace segment so unconfirmed runs never leak in memory;
+            # stream_confirmation restarts a deterministic trace keyed by the same run_id.
+            self._finish_trace(
+                turn.run_id,
+                status="awaiting_confirmation",
+                escalated=False,
+                metadata={"status": "awaiting_confirmation", "latency_ms": latency_ms},
+            )
+            self._trace_ids.pop(turn.run_id, None)
             yield as_sse(
                 {
                     "event": "done",
@@ -306,7 +386,17 @@ class ChatService:
             )
             return
 
-        outcome = _run_outcome(final_state, turn.run_id, ttft_ms=ttft_ms, latency_ms=latency_ms)
+        outcome = _run_outcome(
+            final_state,
+            turn.run_id,
+            ttft_ms=ttft_ms,
+            latency_ms=latency_ms,
+            conversation_summary=turn.conversation_summary,
+        )
+        outcome = self._complete_trace(turn.run_id, outcome)
+        total_tokens = outcome.prompt_tokens + outcome.completion_tokens
+        if total_tokens > 0:
+            await self._daily_budget.record_tokens(total_tokens)
         try:
             escalation_view = await self._store.finish_run(
                 turn.run_id, turn.conversation_id, outcome
@@ -318,6 +408,7 @@ class ChatService:
                 {"event": "error", "data": {"code": "persistence_error", "retryable": True}}
             )
             return
+        self._trace_ids.pop(turn.run_id, None)
 
         if escalation_view is not None:
             yield as_sse(
@@ -383,6 +474,12 @@ class ChatService:
         ttft_ms: int | None = None
         final_state: AgentState | None = None
         raw_events: list[dict[str, Any]] = []
+        self._start_trace(
+            run_id=turn.run_id,
+            conversation_id=turn.conversation_id,
+            customer_id=turn.customer_id,
+            config_hash=config_fingerprint(self._settings),
+        )
         try:
             async for mode, chunk in cast(Any, self._graph).astream(
                 Command(resume={"decision": turn.decision}),
@@ -397,6 +494,23 @@ class ChatService:
                     yield as_sse(event)
                 elif mode == "values":
                     final_state = cast(AgentState, chunk)
+        except asyncio.CancelledError:
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            await self._safe_fail(turn.run_id, latency_ms)
+            raw_events.append(
+                {"event": "error", "data": {"code": "stream_cancelled", "retryable": True}}
+            )
+            await self._finish_confirmation(
+                turn,
+                status="failed",
+                reason="stream_cancelled",
+                consumed=False,
+                events=raw_events,
+            )
+            await self._confirmations.store_events(
+                turn.idempotency_key, raw_events, datetime.now(UTC)
+            )
+            raise
         except Exception:
             log.exception("confirmation_stream_failed", run_id=str(turn.run_id))
             latency_ms = int((time.perf_counter() - started) * 1000)
@@ -411,13 +525,25 @@ class ChatService:
                 consumed=False,
                 events=raw_events,
             )
+            await self._confirmations.store_events(
+                turn.idempotency_key, raw_events, datetime.now(UTC)
+            )
             yield as_sse(raw_events[-1])
             return
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         if final_state is None:
             final_state = AgentState()
-        outcome = _run_outcome(final_state, turn.run_id, ttft_ms=ttft_ms, latency_ms=latency_ms)
+        outcome = _run_outcome(
+            final_state,
+            turn.run_id,
+            ttft_ms=ttft_ms,
+            latency_ms=latency_ms,
+        )
+        outcome = self._complete_trace(turn.run_id, outcome)
+        total_tokens = outcome.prompt_tokens + outcome.completion_tokens
+        if total_tokens > 0:
+            await self._daily_budget.record_tokens(total_tokens)
         escalation_view = None
         try:
             escalation_view = await self._store.finish_run(
@@ -436,9 +562,13 @@ class ChatService:
                 consumed=False,
                 events=raw_events,
             )
+            await self._confirmations.store_events(
+                turn.idempotency_key, raw_events, datetime.now(UTC)
+            )
             yield as_sse(raw_events[-1])
             return
 
+        self._trace_ids.pop(turn.run_id, None)
         await self._finish_confirmation(
             turn,
             status=outcome.status,
@@ -495,8 +625,96 @@ class ChatService:
         except Exception:
             log.exception("confirmation_complete_failed", confirmation_id=str(turn.confirmation_id))
 
-    async def _safe_fail(self, run_id: uuid.UUID, latency_ms: int) -> None:
+    def _start_trace(
+        self,
+        *,
+        run_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        config_hash: str,
+    ) -> None:
+        context = TraceContext(
+            run_id=run_id,
+            conversation_id=conversation_id,
+            customer_id=customer_id,
+            config_hash=config_hash,
+            prompt_version=PROMPT_VERSION,
+            metadata={"env": self._settings.env},
+        )
         try:
-            await self._store.fail_run(run_id, error_code="internal_error", latency_ms=latency_ms)
+            trace_id = self._tracer.start_trace(context)
+        except Exception:
+            log.warning("trace_start_failed", run_id=str(run_id))
+            return
+        if trace_id:
+            self._trace_ids[run_id] = trace_id
+
+    def _finish_trace(
+        self,
+        run_id: uuid.UUID,
+        *,
+        status: str,
+        escalated: bool,
+        metadata: dict[str, Any] | None = None,
+        output: Any = None,
+    ) -> str | None:
+        try:
+            trace_id = self._tracer.finish_trace(
+                run_id,
+                status=status,
+                escalated=escalated,
+                metadata=metadata,
+                output=output,
+            )
+        except Exception:
+            log.warning("trace_finish_failed", run_id=str(run_id))
+            return self._trace_ids.get(run_id)
+        if trace_id:
+            self._trace_ids[run_id] = trace_id
+        return self._trace_ids.get(run_id)
+
+    def _complete_trace(self, run_id: uuid.UUID, outcome: RunOutcome) -> RunOutcome:
+        metadata: dict[str, Any] = {
+            "status": outcome.status,
+            "intent": outcome.intent,
+            "confidence": outcome.confidence,
+            "escalated": outcome.escalated,
+            "latency_ms": outcome.latency_ms,
+            "ttft_ms": outcome.ttft_ms,
+            "prompt_tokens": outcome.prompt_tokens,
+            "completion_tokens": outcome.completion_tokens,
+            "cost_usd_shadow": str(outcome.cost_usd_shadow),
+        }
+        output = {
+            "status": outcome.status,
+            "intent": outcome.intent,
+            "confidence": outcome.confidence,
+            "escalated": outcome.escalated,
+        }
+        trace_id = self._finish_trace(
+            run_id,
+            status=outcome.status,
+            escalated=outcome.escalated,
+            metadata=metadata,
+            output=output,
+        )
+        return replace(outcome, langfuse_trace_id=trace_id)
+
+    async def _safe_fail(self, run_id: uuid.UUID, latency_ms: int) -> None:
+        trace_id = self._finish_trace(
+            run_id,
+            status="failed",
+            escalated=False,
+            metadata={"status": "failed", "latency_ms": latency_ms},
+        )
+        try:
+            await self._store.fail_run(
+                run_id,
+                error_code="internal_error",
+                latency_ms=latency_ms,
+                langfuse_trace_id=trace_id,
+            )
         except Exception:
             log.exception("turn_fail_record_failed", run_id=str(run_id))
+        finally:
+            self._trace_ids.pop(run_id, None)

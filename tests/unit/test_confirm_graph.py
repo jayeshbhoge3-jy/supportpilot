@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
@@ -152,6 +153,7 @@ def tokens(events: list[dict[str, Any]]) -> str:
     )
 
 
+@pytest.mark.req("FR-09")
 async def test_graph_interrupts_before_writing_and_resumes_on_approval() -> None:
     harness = build_harness()
 

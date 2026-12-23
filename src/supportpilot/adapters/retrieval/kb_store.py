@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from supportpilot.adapters.db.models import KbChunk, KbDocument
 from supportpilot.domain.retrieval import (
     KbDocumentRecord,
+    KbDocumentSummary,
     NewDocumentVersion,
     StoredChunk,
 )
@@ -209,3 +210,56 @@ class DbKbStore:
                 .where(KbDocument.status == "active")
             )
             return int((await session.execute(stmt)).scalar_one())
+
+    async def list_documents(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> list[KbDocumentSummary]:
+        limit = max(1, min(limit, 200))
+        async with self._factory() as session:
+            stmt = (
+                select(KbDocument, func.count(KbChunk.id).label("chunk_count"))
+                .outerjoin(KbChunk, KbChunk.document_id == KbDocument.id)
+                .group_by(KbDocument.id)
+            )
+            if status is not None:
+                stmt = stmt.where(KbDocument.status == status)
+            stmt = stmt.order_by(KbDocument.source_path.asc(), KbDocument.version.desc()).limit(
+                limit
+            )
+            rows = (await session.execute(stmt)).all()
+            return [
+                KbDocumentSummary(
+                    id=doc.id,
+                    source_path=doc.source_path,
+                    title=doc.title,
+                    version=doc.version,
+                    status=doc.status,
+                    chunk_count=int(chunk_count or 0),
+                    content_hash=doc.content_hash,
+                    created_at=doc.created_at,
+                )
+                for doc, chunk_count in rows
+            ]
+
+    async def get_document(self, document_id: uuid.UUID) -> KbDocumentSummary | None:
+        async with self._factory() as session:
+            stmt = (
+                select(KbDocument, func.count(KbChunk.id).label("chunk_count"))
+                .outerjoin(KbChunk, KbChunk.document_id == KbDocument.id)
+                .where(KbDocument.id == document_id)
+                .group_by(KbDocument.id)
+            )
+            row = (await session.execute(stmt)).first()
+            if row is None:
+                return None
+            doc, chunk_count = row
+            return KbDocumentSummary(
+                id=doc.id,
+                source_path=doc.source_path,
+                title=doc.title,
+                version=doc.version,
+                status=doc.status,
+                chunk_count=int(chunk_count or 0),
+                content_hash=doc.content_hash,
+                created_at=doc.created_at,
+            )

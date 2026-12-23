@@ -5,6 +5,8 @@ from __future__ import annotations
 import random
 from datetime import timedelta
 
+import pytest
+
 from supportpilot.app.personas import PERSONAS
 from supportpilot.cli.seed import (
     CATALOG,
@@ -51,6 +53,7 @@ def test_weighted_status_is_deterministic_and_valid() -> None:
     }
 
 
+@pytest.mark.req("FR-40")
 def test_hero_orders_reference_seeded_personas_and_catalog() -> None:
     persona_keys = {str(persona["key"]) for persona in PERSONAS}
     skus = {sku for sku, _, _ in CATALOG}

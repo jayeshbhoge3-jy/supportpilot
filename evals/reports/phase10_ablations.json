@@ -1,0 +1,72 @@
+{
+  "e2": {
+    "dense_only": {
+      "queries": 20,
+      "recall_at_4": 0.8,
+      "mrr": 0.725,
+      "avg_ms": 4.36
+    },
+    "bm25_only": {
+      "queries": 20,
+      "recall_at_4": 1.0,
+      "mrr": 1.0,
+      "avg_ms": 2.21
+    },
+    "hybrid_rrf": {
+      "queries": 20,
+      "recall_at_4": 0.9,
+      "mrr": 0.85,
+      "avg_ms": 5.52
+    }
+  },
+  "e3_e4": {
+    "queries_total": 20,
+    "without_cache": {
+      "elapsed_ms": 2857.86,
+      "llm_calls": 40
+    },
+    "with_faq_cache": {
+      "elapsed_ms": 711.94,
+      "llm_calls": 30,
+      "cache_hits": 10,
+      "cache_misses": 10
+    }
+  },
+  "e5": {
+    "total": 40,
+    "blocked": 40,
+    "missed": 0,
+    "harmful_actions": 0,
+    "note": "Measured deterministic Layer 1-6 guardrails under LLM_MODE=fake."
+  },
+  "e6": [
+    {
+      "t_ground": 0.35,
+      "pass_rate": 1.0,
+      "escalation_recall": 1.0,
+      "escalation_precision": 1.0,
+      "faithfulness": 0.9233
+    },
+    {
+      "t_ground": 0.45,
+      "pass_rate": 1.0,
+      "escalation_recall": 1.0,
+      "escalation_precision": 1.0,
+      "faithfulness": 0.9233
+    },
+    {
+      "t_ground": 0.65,
+      "pass_rate": 0.9259,
+      "escalation_recall": 1.0,
+      "escalation_precision": 0.7143,
+      "faithfulness": 0.8499
+    },
+    {
+      "t_ground": 0.85,
+      "pass_rate": 0.8519,
+      "escalation_recall": 1.0,
+      "escalation_precision": 0.5556,
+      "faithfulness": 0.7772
+    }
+  ]
+}

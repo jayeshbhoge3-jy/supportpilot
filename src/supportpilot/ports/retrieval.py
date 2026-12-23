@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from supportpilot.domain.retrieval import (
     KbDocumentRecord,
+    KbDocumentSummary,
     KeywordDocument,
     KeywordHit,
     NewDocumentVersion,
@@ -80,6 +81,12 @@ class KbStore(Protocol):
     async def get_chunks(self, chunk_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, StoredChunk]: ...
 
     async def count_active_chunks(self) -> int: ...
+
+    async def list_documents(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> list[KbDocumentSummary]: ...
+
+    async def get_document(self, document_id: uuid.UUID) -> KbDocumentSummary | None: ...
 
 
 class Reranker(Protocol):

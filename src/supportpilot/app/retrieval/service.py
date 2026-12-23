@@ -9,6 +9,7 @@ only and flags the outcome instead of failing the turn.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 import uuid
 from collections.abc import Sequence
@@ -26,6 +27,7 @@ from supportpilot.domain.retrieval import (
     VectorHit,
 )
 from supportpilot.logging import get_logger
+from supportpilot.ports.cache import CacheBackend
 from supportpilot.ports.retrieval import (
     Embedder,
     KbStore,
@@ -57,6 +59,7 @@ class HybridRetrievalService:
         kb_store: KbStore,
         *,
         reranker: Reranker | None = None,
+        cache: CacheBackend | None = None,
     ) -> None:
         self._settings = settings
         self._embedder = embedder
@@ -64,10 +67,25 @@ class HybridRetrievalService:
         self._keyword = keyword_index
         self._store = kb_store
         self._reranker = reranker
+        self._cache = cache
 
     async def _dense_search(self, query: str) -> tuple[list[VectorHit], bool]:
         try:
-            embedding = await self._embedder.embed_query(query)
+            normalized = " ".join(query.lower().split())
+            emb_key = hashlib.sha256(
+                f"{self._settings.embed_model}|{normalized}".encode()
+            ).hexdigest()[:32]
+            embedding: list[float] | None = None
+            if self._cache is not None and self._settings.cache_ttl_faq_s > 0:
+                embedding = await self._cache.get_embedding(emb_key)
+            if embedding is None:
+                embedding = await self._embedder.embed_query(query)
+                if self._cache is not None and self._settings.cache_ttl_faq_s > 0:
+                    await self._cache.set_embedding(
+                        emb_key,
+                        embedding,
+                        ttl_s=self._settings.cache_ttl_faq_s,
+                    )
             hits = await self._vectors.query(
                 embedding,
                 n=self._settings.dense_n,

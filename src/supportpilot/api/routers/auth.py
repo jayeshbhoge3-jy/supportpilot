@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
-from supportpilot.api.deps import SettingsDep, StoreDep
+from supportpilot.api.deps import RateLimiterDep, SettingsDep, StoreDep, enforce_rate_limit
 from supportpilot.api.errors import Problem
 from supportpilot.api.schemas import (
     CustomerOut,
@@ -31,9 +31,13 @@ def _customer(customer: CustomerSummary) -> CustomerOut:
 @router.post("/v1/auth/demo-login", response_model=DemoLoginOut)
 async def demo_login(
     body: DemoLoginRequest,
+    request: Request,
     settings: SettingsDep,
+    limiter: RateLimiterDep,
     store: StoreDep,
 ) -> DemoLoginOut:
+    client_ip = request.client.host if request.client is not None else "unknown"
+    await enforce_rate_limit(limiter, f"ip:{client_ip}", limit=settings.rate_limit_ip_per_min)
     if not settings.demo_mode:
         raise Problem(404, "Not found", type_slug="demo-disabled")
     customer = await store.get_persona(body.persona_id)

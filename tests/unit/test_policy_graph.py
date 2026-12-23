@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+import pytest
+
 from supportpilot.adapters.llm.fake import FakeLLM, FakeTurn
 from supportpilot.app.agent import GraphDeps, build_graph
 from supportpilot.app.agent.nodes import ESCALATION_MESSAGES, NOT_FOUND_MESSAGE
@@ -153,6 +155,7 @@ def citations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [event["data"] for event in events if event["event"] == "citation"]
 
 
+@pytest.mark.req("FR-16")
 async def test_valid_policy_answer_streams_tokens_and_citation_metadata() -> None:
     answer = "You may request a return within 30 days of delivery [1]."
     llm = scripted_llm(answer)

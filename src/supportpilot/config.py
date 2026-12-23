@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     jwt_ttl_minutes: int = 15
     jwt_refresh_ttl_minutes: int = 120
     admin_session_ttl_minutes: int = 480
-    cors_origins: list[str] = ["http://localhost:3000"]
+    cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
 
     # --- LLM providers ---------------------------------------------------
     groq_api_key: SecretStr | None = None
@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     rate_limit_customer_per_min: int = 10
     updates_rate_limit_per_min: int = 30
     admin_login_rate_limit_per_min: int = 5
+    admin_runs_rate_limit_per_min: int = 120
+    admin_escalations_rate_limit_per_min: int = 120
+    admin_escalation_writes_rate_limit_per_min: int = 60
     daily_token_budget: int = 200_000
     retention_days: int = 14
     max_message_chars: int = 2_000
@@ -123,6 +126,13 @@ class Settings(BaseSettings):
             if raw.startswith("["):
                 return json.loads(raw)
             return [part.strip() for part in raw.split(",") if part.strip()]
+        return value
+
+    @field_validator("trace_sample_rate")
+    @classmethod
+    def _valid_sample_rate(cls, value: float) -> float:
+        if not 0.0 <= value <= 1.0:
+            raise ValueError("TRACE_SAMPLE_RATE must be between 0.0 and 1.0")
         return value
 
     @field_validator("cors_origins")

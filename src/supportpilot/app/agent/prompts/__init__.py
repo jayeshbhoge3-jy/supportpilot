@@ -11,6 +11,7 @@ from supportpilot.config import Settings
 CLASSIFY_PROMPT = "classify.v2.txt"
 AGENT_PROMPT = "agent.v2.txt"
 RESPOND_PROMPT = "respond.v3.txt"
+PROMPT_VERSION = f"{CLASSIFY_PROMPT},{AGENT_PROMPT},{RESPOND_PROMPT}"
 
 
 @cache

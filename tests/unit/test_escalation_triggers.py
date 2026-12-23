@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
@@ -164,6 +165,7 @@ def tokens(events: list[dict[str, Any]]) -> str:
 # ---------------------------------------------------------------------------
 # One trigger test per reason code (PRD 6.5)
 # ---------------------------------------------------------------------------
+@pytest.mark.req("FR-12")
 async def test_explicit_request_escalates_at_classify() -> None:
     harness = build_harness("I want to talk to a person.", llm=DemoLLM())
 

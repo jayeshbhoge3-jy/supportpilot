@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from supportpilot.app.tools import ToolConfirmation, ToolContext, build_registry
 from supportpilot.domain.entities import OrderLine, RefundableOrder
 from supportpilot.domain.refunds import RefundRecord, TicketRecord
@@ -214,6 +216,7 @@ def make_context(
     )
 
 
+@pytest.mark.req("FR-08", "FR-09")
 async def test_refund_requires_a_confirmation() -> None:
     refunds = FakeRefunds()
     ctx = make_context(refunds=refunds)
@@ -321,6 +324,7 @@ async def test_ticket_requires_a_ticket_confirmation() -> None:
     assert tickets.created == []
 
 
+@pytest.mark.req("FR-10")
 async def test_approved_ticket_is_created_once() -> None:
     tickets = FakeTickets()
     confirmation = ToolConfirmation(id=uuid.uuid4(), kind="ticket")

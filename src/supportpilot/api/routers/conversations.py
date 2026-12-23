@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Path, Query, Response, status
+from fastapi import APIRouter, Header, Path, Query, Request, Response, status
 from sse_starlette.sse import EventSourceResponse
 
 from supportpilot.api.deps import (
@@ -31,8 +31,12 @@ from supportpilot.api.schemas import (
 )
 from supportpilot.app.agent.events import as_sse
 from supportpilot.app.security.sanitize import SanitizeError
-from supportpilot.app.services.chat_service import ConversationClosed, ConversationNotFound
-from supportpilot.domain.chat import ConversationView
+from supportpilot.app.services.chat_service import (
+    ConversationClosed,
+    ConversationNotFound,
+    DailyBudgetExceeded,
+)
+from supportpilot.domain.chat import ConversationView, InvalidCursorError
 
 router = APIRouter(prefix="/v1/conversations", tags=["conversations"])
 
@@ -79,10 +83,20 @@ def _conversation(view: ConversationView) -> ConversationOut:
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=ConversationListItem)
 async def create_conversation(
+    request: Request,
     principal: PrincipalDep,
     store: StoreDep,
+    settings: SettingsDep,
+    limiter: RateLimiterDep,
     response: Response,
 ) -> ConversationListItem:
+    client_ip = request.client.host if request.client is not None else "unknown"
+    await enforce_rate_limit(limiter, f"ip:{client_ip}", limit=settings.rate_limit_ip_per_min)
+    await enforce_rate_limit(
+        limiter,
+        f"customer:{principal.customer_id}",
+        limit=settings.rate_limit_customer_per_min,
+    )
     view = await store.create_conversation(principal.customer_id)
     response.headers["Location"] = f"/v1/conversations/{view.id}"
     return _item(view)
@@ -95,9 +109,17 @@ async def list_conversations(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     cursor: Annotated[str | None, Query(max_length=512)] = None,
 ) -> ConversationListOut:
-    items, next_cursor = await store.list_conversations(
-        principal.customer_id, limit=limit, cursor=cursor
-    )
+    try:
+        items, next_cursor = await store.list_conversations(
+            principal.customer_id, limit=limit, cursor=cursor
+        )
+    except InvalidCursorError as exc:
+        raise Problem(
+            422,
+            "Invalid cursor",
+            type_slug="invalid-cursor",
+            detail="The pagination cursor is invalid.",
+        ) from exc
     return ConversationListOut(
         items=[_item(item) for item in items],
         next_cursor=next_cursor,
@@ -156,15 +178,33 @@ async def get_conversation_updates(
 async def send_message(
     conversation_id: Annotated[uuid.UUID, Path()],
     body: SendMessageRequest,
+    request: Request,
     principal: PrincipalDep,
     service: ChatServiceDep,
+    settings: SettingsDep,
+    limiter: RateLimiterDep,
 ) -> EventSourceResponse:
+    client_ip = request.client.host if request.client is not None else "unknown"
+    await enforce_rate_limit(limiter, f"ip:{client_ip}", limit=settings.rate_limit_ip_per_min)
+    await enforce_rate_limit(
+        limiter,
+        f"customer:{principal.customer_id}",
+        limit=settings.rate_limit_customer_per_min,
+    )
     try:
         turn = await service.start_turn(principal.customer_id, conversation_id, body.text)
     except ConversationNotFound as exc:
         raise Problem(404, "Not found", type_slug="conversation-not-found") from exc
     except ConversationClosed as exc:
         raise Problem(409, "Conversation closed", type_slug="conversation-closed") from exc
+    except DailyBudgetExceeded as exc:
+        raise Problem(
+            429,
+            "Daily token budget reached",
+            type_slug="demo-budget",
+            detail="The daily demo token budget has been reached.",
+            headers={"Retry-After": "3600"},
+        ) from exc
     except SanitizeError as exc:
         raise Problem(
             422,
@@ -192,10 +232,20 @@ async def confirm_write(
     conversation_id: Annotated[uuid.UUID, Path()],
     body: ConfirmRequest,
     idempotency_key: Annotated[uuid.UUID, Header(alias="Idempotency-Key")],
+    request: Request,
     principal: PrincipalDep,
     service: ChatServiceDep,
+    settings: SettingsDep,
+    limiter: RateLimiterDep,
 ) -> EventSourceResponse:
     """Approve or decline a pending write, then resume the interrupted graph (PRD 9.3)."""
+    client_ip = request.client.host if request.client is not None else "unknown"
+    await enforce_rate_limit(limiter, f"ip:{client_ip}", limit=settings.rate_limit_ip_per_min)
+    await enforce_rate_limit(
+        limiter,
+        f"customer:{principal.customer_id}",
+        limit=settings.rate_limit_customer_per_min,
+    )
     prepared = await service.prepare_confirmation(
         customer_id=principal.customer_id,
         conversation_id=conversation_id,

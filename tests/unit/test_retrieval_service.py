@@ -201,6 +201,7 @@ def make_service(
     )
 
 
+@pytest.mark.req("FR-15")
 async def test_dense_and_keyword_search_run_in_parallel() -> None:
     dense_entered = asyncio.Event()
     keyword_entered = asyncio.Event()

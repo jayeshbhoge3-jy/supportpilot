@@ -160,3 +160,122 @@ class EscalationResolveRequest(StrictModel):
         if not stripped:
             raise ValueError("note must not be blank")
         return stripped
+
+
+class RunStepOut(BaseModel):
+    ordinal: int
+    node: str
+    duration_ms: int
+    payload: dict[str, Any]
+
+
+class RunToolCallOut(BaseModel):
+    tool_name: str
+    outcome: str
+    duration_ms: int
+    deny_reason: str | None = None
+    args_masked: dict[str, Any] = Field(default_factory=dict)
+    result_masked: dict[str, Any] | None = None
+
+
+class RunChunkOut(BaseModel):
+    chunk_id: str | None = None
+    title: str | None = None
+    heading_path: str | None = None
+    source_path: str | None = None
+    text: str
+    score: float | None = None
+    fused_score: float | None = None
+    dense_score: float | None = None
+    keyword_score: float | None = None
+
+
+class RunScoresOut(BaseModel):
+    c_intent: float | None = None
+    c_evidence: float | None = None
+    c_verify: float | None = None
+    combined: float | None = None
+
+
+class RunSummaryOut(BaseModel):
+    id: uuid.UUID
+    conversation_id: uuid.UUID
+    status: str
+    intent: str | None
+    confidence: float | None
+    sentiment: str | None = None
+    escalated: bool
+    latency_ms: int | None
+    ttft_ms: int | None
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd_shadow: str
+    config_hash: str
+    langfuse_trace_id: str | None
+    error_code: str | None = None
+    started_at: datetime
+    ended_at: datetime | None
+
+
+class RunListOut(BaseModel):
+    items: list[RunSummaryOut]
+    next_cursor: str | None
+
+
+class RunDetailOut(RunSummaryOut):
+    steps: list[RunStepOut]
+    tool_calls: list[RunToolCallOut]
+    chunks: list[RunChunkOut]
+    scores: RunScoresOut
+
+
+class AdminMessageListOut(BaseModel):
+    items: list[MessageOut]
+
+
+class KbDocumentOut(BaseModel):
+    id: uuid.UUID
+    source_path: str
+    title: str
+    version: int
+    status: str
+    chunk_count: int
+    content_hash: str
+    created_at: datetime
+
+
+class KbDocumentListOut(BaseModel):
+    items: list[KbDocumentOut]
+
+
+class KbReindexOut(BaseModel):
+    status: str
+    chunks: int = 0
+
+
+class EvalCaseResultOut(BaseModel):
+    case_id: str
+    metric: str
+    score: float | None = None
+    passed: bool
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvalRunSummaryOut(BaseModel):
+    id: uuid.UUID
+    suite: str
+    dataset_version: str
+    config_hash: str
+    git_sha: str
+    status: str
+    summary: dict[str, Any] = Field(default_factory=dict)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+
+
+class EvalRunListOut(BaseModel):
+    items: list[EvalRunSummaryOut]
+
+
+class EvalRunDetailOut(EvalRunSummaryOut):
+    results: list[EvalCaseResultOut]

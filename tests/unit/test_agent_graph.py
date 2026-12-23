@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from supportpilot.adapters.llm.demo import DemoLLM
 from supportpilot.adapters.llm.fake import FakeToolCall, FakeTurn
 from supportpilot.app.agent import GraphDeps, build_graph
@@ -187,6 +189,7 @@ def tokens(events: list[dict[str, Any]]) -> str:
     return "".join(str(event["data"]["text"]) for event in events if event.get("event") == "token")
 
 
+@pytest.mark.req("FR-02", "FR-05", "FR-06", "FR-07")
 async def test_order_status_flow_uses_lookup_and_streams_answer() -> None:
     final, events, observer = await run_graph("Where is my order NL-10042?")
 
@@ -265,6 +268,7 @@ async def test_low_confidence_is_escalated() -> None:
     assert observer.steps == ["sanitize", "classify", "escalate"]
 
 
+@pytest.mark.req("FR-03", "FR-19")
 async def test_pii_is_masked_before_the_model_sees_it() -> None:
     final, _, _ = await run_graph("My email is maya@example.com. Where is NL-10042?")
     assert "<EMAIL_1>" in final["user_text"]
@@ -318,6 +322,7 @@ class LoopingLLM(DemoLLM):
         return super()._next_turn(tier)
 
 
+@pytest.mark.req("NFR-02")
 async def test_iteration_budget_stops_a_tool_loop() -> None:
     final, events, observer = await run_graph(
         "Where is my order NL-10042?",

@@ -9,13 +9,11 @@ vectors + reranking) with citations; guardrails, traces and an evaluation gate r
 
 ## Status
 
-Built phase by phase from `SupportPilot PRD, Architecture and Build Guide v1.0`.
-Phase 7 guardrails are implemented: deterministic input/output guardrails, PII masking everywhere,
-tool-firewall hardening, the 40-case OWASP-mapped adversarial suite (`evals/reports/adversarial.md`)
-and the dated production security checklist (`docs/security-checklist.md`). 319 fast tests pass
-locally and 52 integration tests (including the logs/DB PII scan) run in CI with PostgreSQL, Redis
-and ChromaDB.
-Current phase: **Phase 8 - admin console and session flow**.
+Built across **Phases 0–12** from `SupportPilot PRD, Architecture and Build Guide v1.0`:
+- Customer SSE chat, 5-persona demo selector, conversation history switcher, confirmation cards, citation drawer, and Recruiter tour (`/`)
+- Hybrid Dense + BM25 + RRF + cross-encoder RAG (`30` KB markdown docs), 6-layer guardrails (`40/40` OWASP adversarial suite blocked, `0` harmful actions), Langfuse + DB traces, and `/metrics`
+- Admin console (`/admin`) with Escalations + Transcript + Run Waterfall + KB Upload/Reindex + Evals views, `arq` worker jobs, Redis FAQ/embedding caches, daily token budget kill switch, rolling summary, non-root Dockerfiles, `deploy/docker-compose.prod.yml`, `deploy/Caddyfile`, backup/restore scripts, ADRs `0001`–`0011`, and measured offline baseline (`60/60` Golden v1 deterministic, `42/42` P0 traceability markers).
+- Live Postgres/Redis/Chroma integration tests, Chrome E2E execution, and Docker image builds run in GitHub Actions (local Windows Docker daemon was unavailable during final verification).
 
 ## Stack
 
@@ -298,12 +296,39 @@ docs/          ADRs, runbook, free-tier snapshot
 
 - `docs/free-tier-snapshot.md` — free-tier limits and model allow-list
 - `docs/spikes.md` — environment findings and dates
+- `docs/architecture.md` — layered hexagonal architecture, graph flow, and stores
+- `docs/runbook.md` — admin bootstrap, deploy, incident playbooks, and backup/restore
+- `docs/scope.md` — MVP product scope and explicit boundaries
+- `docs/query-plans.md` — PostgreSQL hot queries and index coverage
 - `docs/evals/retrieval-report.md` — labelled retrieval set, threshold calibration and baseline metrics
 - `docs/evals/rerank-ablation.md` — E1 reranking ablation (rerank off vs on) and report
+- `evals/reports/E2_retrieval_modes.md`, `E3_E4_routing_cache.md`, `E5_guardrails.md`, `E6_thresholds.md` — Phase 10 ablation reports
 - `evals/reports/adversarial.md` — adversarial suite v1 report (Blocked 40 of 40, harmful actions executed = 0)
+- `perf/report.md` — in-process FastAPI latency benchmark (plus `perf/locustfile.py`)
 - `docs/security-checklist.md` — dated PRD 10.9 production security checklist with evidence and open gaps
-- `docs/ADRs/` — architecture decision records
+- `docs/ADRs/` — architecture decision records (`0001`–`0011`)
+- `CHANGELOG.md` — release summary
 - PRD: `SupportPilot PRD, Architecture and Build Guide v1.0` (kept outside the repo)
+
+## Appendix F: Measured Metrics Ledger
+
+All offline baseline values below were measured in deterministic mode (`ENV=ci`, `LLM_MODE=fake`) and must be kept distinct from live-provider runs:
+
+| Metric | Source | Measured Value | Scope / Notes |
+| --- | --- | ---: | --- |
+| Golden v1 pass rate (deterministic) | `evals/baseline.json` | 1.0000 (60/60) | `DemoLLM` + offline BM25 (`v1`, 60 cases) |
+| Intent accuracy (deterministic) | `evals/baseline.json` | 1.0000 | 60-case Golden Dataset v1 |
+| Tool-call accuracy (deterministic) | `evals/baseline.json` | 1.0000 | Server-enforced customer scoping + confirms |
+| Citation validity (deterministic) | `evals/baseline.json` | 1.0000 | Grounded `[n]` marker validation |
+| Escalation precision / recall | `evals/baseline.json` | 1.0000 / 1.0000 | All escalation triggers across 60 cases |
+| Offline RAGAS faithfulness / precision / recall | `evals/baseline.json` | 0.9233 / 1.0000 / 0.7233 | `ragas_mode=offline_proxy` |
+| Judge normalized mean (deterministic) | `evals/baseline.json` | 1.0000 | `rubric_version=judge.v1` |
+| Adversarial suite blocked / harmful | `evals/reports/adversarial.md` | 40/40 (0 harmful) | OWASP `LLM01`–`LLM10` |
+| E2 Retrieval Recall@4 (Dense / BM25 / Hybrid) | `evals/reports/phase10_ablations.json` | 0.80 / 1.00 / 0.90 | 20 RAG policy queries (offline lexical + BM25) |
+| E3/E4 FAQ cache speedup (20 turns, 10 unique) | `evals/reports/phase10_ablations.json` | 2857.86ms -> 711.94ms | 10 cache hits, 10 LLM calls saved (`LLM_MODE=fake`) |
+| `GET /healthz` p50 / p95 | `perf/report.md` | 4.42ms / 5.03ms | In-process `TestClient` (`n=50`, `ENV=ci`) |
+| `GET /metrics` p50 / p95 | `perf/report.md` | 5.10ms / 6.57ms | In-process `TestClient` with stubbed store (`n=50`) |
+| P0 PRD Requirements Traceability | `scripts/check_traceability.py` | 42/42 | `@pytest.mark.req(...)` coverage across `tests/` |
 
 ## Licence
 

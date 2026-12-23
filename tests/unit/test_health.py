@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from supportpilot.api.main import create_app
 from supportpilot.config import Settings
 
 
+@pytest.mark.req("FR-30")
 def test_healthz_returns_ok() -> None:
     app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
@@ -16,6 +18,7 @@ def test_healthz_returns_ok() -> None:
     assert response.json() == {"status": "ok"}
 
 
+@pytest.mark.req("NFR-12")
 def test_request_id_is_echoed() -> None:
     app = create_app(Settings(env="ci", checkpointer="memory"))
     with TestClient(app) as client:
@@ -41,6 +44,7 @@ def test_unknown_route_returns_problem_json() -> None:
     assert body["request_id"]
 
 
+@pytest.mark.req("FR-30")
 def test_readyz_reports_provider_state(monkeypatch: object) -> None:
     async def all_ok(settings: Settings) -> dict[str, str]:
         return {"postgres": "ok", "redis": "ok", "chroma": "ok"}

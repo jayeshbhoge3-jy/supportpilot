@@ -207,5 +207,20 @@ class DbEscalationStore:
             await session.flush()
             return _view(row)
 
+    async def list_conversation_messages(
+        self, conversation_id: uuid.UUID
+    ) -> list[MessageView] | None:
+        async with self._factory() as session:
+            conversation = await session.get(Conversation, conversation_id)
+            if conversation is None:
+                return None
+            stmt = (
+                select(Message)
+                .where(Message.conversation_id == conversation_id)
+                .order_by(Message.created_at.asc(), Message.id.asc())
+            )
+            rows = list((await session.execute(stmt)).scalars())
+            return [_message_view(row) for row in rows]
+
 
 __all__ = ["DbEscalationStore"]

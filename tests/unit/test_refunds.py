@@ -48,6 +48,7 @@ def evaluate(order: RefundableOrder, amount: str, **kwargs: object) -> object:
     )
 
 
+@pytest.mark.req("FR-08")
 def test_auto_approved_within_auto_limit() -> None:
     verdict = evaluate(make_order(), "64.00")
     assert verdict.allowed

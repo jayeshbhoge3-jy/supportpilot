@@ -107,6 +107,7 @@ class MockNetwork:
         )
 
 
+@pytest.mark.req("FR-31", "FR-32")
 async def test_primary_429_falls_back_to_secondary(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

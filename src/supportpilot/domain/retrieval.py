@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 
@@ -68,6 +69,18 @@ class KbDocumentRecord:
     version: int
     content_hash: str
     status: str
+
+
+@dataclass(frozen=True)
+class KbDocumentSummary:
+    id: uuid.UUID
+    source_path: str
+    title: str
+    version: int
+    status: str
+    chunk_count: int
+    content_hash: str
+    created_at: datetime
 
 
 @dataclass(frozen=True)

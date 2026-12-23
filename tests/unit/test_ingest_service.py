@@ -226,6 +226,7 @@ def make_service(
     )
 
 
+@pytest.mark.req("FR-13")
 async def test_unchanged_document_is_skipped_without_embedding(tmp_path: Path) -> None:
     events, store, embedder, vectors, notifier = make_harness()
     text = "# Returns\n\nWithin 30 days."
@@ -278,6 +279,7 @@ async def test_new_document_embeds_in_batches_of_32(tmp_path: Path) -> None:
     assert len(first.embedding) == 3
 
 
+@pytest.mark.req("FR-14")
 async def test_update_writes_new_version_before_archiving_old(tmp_path: Path) -> None:
     events, store, embedder, vectors, notifier = make_harness()
     old_id = store.seed_active("kb/returns.md", "# Returns\n\nOld text.", version=1)

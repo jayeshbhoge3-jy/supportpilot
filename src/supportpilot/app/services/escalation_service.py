@@ -54,3 +54,8 @@ class EscalationService:
     ) -> EscalationView:
         sanitized = sanitize_text(note, max_chars=1_000)
         return await self._store.resolve(escalation_id, admin_id, sanitized.text, datetime.now(UTC))
+
+    async def list_conversation_messages(
+        self, conversation_id: uuid.UUID
+    ) -> list[MessageView] | None:
+        return await self._store.list_conversation_messages(conversation_id)

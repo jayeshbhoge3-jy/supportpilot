@@ -15,22 +15,28 @@ from redis.asyncio import Redis
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from supportpilot import __version__
+from supportpilot.adapters.cache import RedisCacheBackend, RedisDailyBudgetStore
 from supportpilot.adapters.db.chat_store import DbChatStore, DbRunObserver
 from supportpilot.adapters.db.confirmations import DbConfirmationsStore
 from supportpilot.adapters.db.escalation_store import DbEscalationStore
+from supportpilot.adapters.db.eval_store import DbEvalStore
+from supportpilot.adapters.db.metrics_store import DbMetricsStore
 from supportpilot.adapters.db.policy_repo import PolicyRepo
 from supportpilot.adapters.db.session import create_engine, create_session_factory
 from supportpilot.adapters.db.tool_context import build_tool_context_factory
 from supportpilot.adapters.llm.factory import build_llm
 from supportpilot.adapters.rate_limit import RedisRateLimiter
+from supportpilot.adapters.redis_counters import RedisCacheCounters
 from supportpilot.adapters.retrieval import (
     ChromaVectorIndex,
     DbKbStore,
     FastEmbedEmbedder,
     FastEmbedReranker,
     InMemoryKeywordIndex,
+    RedisKbNotifier,
     listen_kb_changes,
 )
+from supportpilot.adapters.tracing import build_tracer
 from supportpilot.api.errors import Problem, problem_response
 from supportpilot.api.health import router as health_router
 from supportpilot.api.middleware import RequestIDMiddleware
@@ -38,11 +44,13 @@ from supportpilot.api.routers.admin import router as admin_router
 from supportpilot.api.routers.auth import router as auth_router
 from supportpilot.api.routers.conversations import router as conversations_router
 from supportpilot.api.routers.kb import router as kb_router
+from supportpilot.api.routers.metrics import router as metrics_router
 from supportpilot.app.agent import GraphDeps, build_graph
-from supportpilot.app.retrieval import HybridRetrievalService
+from supportpilot.app.retrieval import HybridRetrievalService, IngestService
 from supportpilot.app.retrieval.ingest import keyword_documents
 from supportpilot.app.services.chat_service import ChatService
 from supportpilot.app.services.escalation_service import EscalationService
+from supportpilot.app.services.metrics_service import MetricsService
 from supportpilot.app.tools import build_registry
 from supportpilot.config import Settings, get_settings
 from supportpilot.domain.policy import DEFAULT_POLICY
@@ -88,6 +96,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redis = Redis.from_url(settings.redis_url, decode_responses=True)
         rate_limiter = RedisRateLimiter(redis)
         gateway = build_llm(settings, redis)
+        tracer = build_tracer(settings)
+        metrics_store = DbMetricsStore(session_factory)
+        cache = RedisCacheBackend(redis)
+        daily_budget = RedisDailyBudgetStore(redis)
+        cache_counters = RedisCacheCounters(redis)
         tools = build_registry()
         policy = DEFAULT_POLICY
 
@@ -103,11 +116,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             keyword_index,
             kb_store,
             reranker=reranker,
+            cache=cache,
         )
 
         async def reload_keyword_index() -> None:
             chunks = await kb_store.list_active_chunks()
             await keyword_index.rebuild(keyword_documents(chunks))
+            await cache.invalidate_faq()
 
         async with _checkpointer(settings) as checkpointer:
             if settings.checkpointer == "postgres":
@@ -127,18 +142,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     confirmations=confirmations,
                     policy=policy,
                     retriever=retrieval,
+                    tracer=tracer,
+                    cache=cache,
                 ),
                 checkpointer=checkpointer,
             )
             listener = asyncio.create_task(listen_kb_changes(redis, reload_keyword_index))
             app.state.gateway = gateway
+            app.state.redis = redis
+            app.state.cache = cache
+            app.state.daily_budget = daily_budget
+            app.state.tracer = tracer
             app.state.chat_store = store
             app.state.kb_store = kb_store
             app.state.vector_index = vector_index
             app.state.keyword_index = keyword_index
             app.state.retrieval_service = retrieval
-            app.state.chat_service = ChatService(settings, graph, store, confirmations)
+            app.state.reload_keyword_index = reload_keyword_index
+            app.state.eval_store = DbEvalStore(session_factory)
+            app.state.ingest_service = IngestService(
+                settings,
+                kb_store,
+                embedder,
+                vector_index,
+                notifier=RedisKbNotifier(settings.redis_url),
+            )
+            app.state.chat_service = ChatService(
+                settings,
+                graph,
+                store,
+                confirmations,
+                tracer=tracer,
+                daily_budget=daily_budget,
+            )
             app.state.escalation_service = EscalationService(escalation_store, settings)
+            app.state.metrics_service = MetricsService(
+                settings, metrics_store, gateway, cache_counters
+            )
             app.state.rate_limiter = rate_limiter
             log.info(
                 "app_started",
@@ -153,6 +193,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 listener.cancel()
                 with suppress(asyncio.CancelledError):
                     await listener
+                await tracer.aflush()
+                await tracer.aclose()
                 await gateway.aclose()
                 await redis.aclose()
                 await engine.dispose()
@@ -171,7 +213,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
         expose_headers=["X-Request-ID", "Retry-After"],
     )
@@ -220,6 +262,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(conversations_router)
     app.include_router(kb_router)
     app.include_router(admin_router)
+    app.include_router(metrics_router)
     return app
 
 

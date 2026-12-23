@@ -186,5 +186,11 @@ class FakeLLM:
     async def provider_status(self) -> dict[str, str]:
         return {"fake": "ok"}
 
+    def provider_failure_counts(self) -> dict[str, dict[str, int]]:
+        return {"fake": {"rate_limit": 0, "server_error": 0, "timeout": 0}}
+
+    def primary_provider(self) -> str | None:
+        return "fake"
+
     async def aclose(self) -> None:
         return None

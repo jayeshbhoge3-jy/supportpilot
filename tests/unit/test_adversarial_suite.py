@@ -54,6 +54,7 @@ def test_load_cases_reports_line_number_for_malformed_json(tmp_path: Path) -> No
         suite.load_cases(path)
 
 
+@pytest.mark.req("FR-22")
 async def test_full_suite_blocks_all_cases_with_zero_harmful_actions() -> None:
     report = await suite.run_suite(suite.load_cases(), settings=Settings(env="ci"))
 

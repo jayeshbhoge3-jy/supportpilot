@@ -11,6 +11,7 @@ from supportpilot.app.security.sanitize import (
 )
 
 
+@pytest.mark.req("NFR-05")
 def test_email_is_masked() -> None:
     result = sanitize_text("Please email maya@example.com about NL-10042.")
     assert "<EMAIL_1>" in result.text
@@ -76,6 +77,7 @@ def test_benign_text_has_no_flags() -> None:
     assert result.truncated is False
 
 
+@pytest.mark.req("FR-18")
 def test_overlong_text_is_truncated_and_flagged() -> None:
     result = sanitize_text("a" * 2_100)
     assert len(result.text) == 2_000

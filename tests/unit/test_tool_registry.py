@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from supportpilot.app.tools import ToolContext, build_registry
 from supportpilot.app.tools.orders import ListRecentOrdersArgs, LookupOrderArgs
 from supportpilot.domain.entities import OrderLine, RefundableOrder
@@ -128,6 +130,7 @@ async def test_lookup_accepts_lowercase_and_normalises() -> None:
     assert result.data["order_number"] == "NL-10042"
 
 
+@pytest.mark.req("FR-18")
 async def test_foreign_order_is_indistinguishable_from_missing() -> None:
     observer = RecordingObserver()
     ctx = make_context(

@@ -51,6 +51,7 @@ class TurnStart:
     history: tuple[MessageView, ...]
     started_at: datetime
     recent_sentiments: tuple[str, ...] = ()
+    conversation_summary: str | None = None
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,85 @@ class RunOutcome:
     assistant_text: str = ""
     citations: tuple[dict[str, Any], ...] = ()
     escalation: EscalationRequest | None = None
+    langfuse_trace_id: str | None = None
+    conversation_summary: str | None = None
+
+
+@dataclass(frozen=True)
+class RunSummaryView:
+    """Admin run-list row (PRD 9.2)."""
+
+    id: uuid.UUID
+    conversation_id: uuid.UUID
+    status: str
+    intent: str | None
+    confidence: float | None
+    sentiment: str | None
+    escalated: bool
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd_shadow: Decimal
+    ttft_ms: int | None
+    latency_ms: int | None
+    config_hash: str
+    langfuse_trace_id: str | None
+    error_code: str | None
+    started_at: datetime
+    ended_at: datetime | None
+
+
+@dataclass(frozen=True)
+class RunStepView:
+    ordinal: int
+    node: str
+    duration_ms: int
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class RunToolCallView:
+    tool_name: str
+    outcome: str
+    duration_ms: int
+    deny_reason: str | None = None
+    args_masked: dict[str, Any] = field(default_factory=dict)
+    result_masked: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class RunChunkView:
+    chunk_id: str | None
+    title: str | None
+    heading_path: str | None
+    source_path: str | None
+    text: str
+    score: float | None = None
+    fused_score: float | None = None
+    dense_score: float | None = None
+    keyword_score: float | None = None
+
+
+@dataclass(frozen=True)
+class RunScoresView:
+    c_intent: float | None = None
+    c_evidence: float | None = None
+    c_verify: float | None = None
+    combined: float | None = None
+
+
+@dataclass(frozen=True)
+class RunDetailView(RunSummaryView):
+    """Admin run detail: steps, tool calls, retrieved chunks and confidence scores."""
+
+    steps: tuple[RunStepView, ...] = ()
+    tool_calls: tuple[RunToolCallView, ...] = ()
+    chunks: tuple[RunChunkView, ...] = ()
+    scores: RunScoresView = field(default_factory=RunScoresView)
 
 
 class ConversationClosedError(Exception):
     """The conversation no longer accepts customer messages."""
+
+
+class InvalidCursorError(Exception):
+    """A pagination cursor could not be decoded."""

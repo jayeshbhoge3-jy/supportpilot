@@ -11,7 +11,9 @@ from supportpilot.domain.chat import (
     ConversationView,
     CustomerSummary,
     EscalationView,
+    RunDetailView,
     RunOutcome,
+    RunSummaryView,
     TurnStart,
 )
 
@@ -69,7 +71,30 @@ class ChatStore(Protocol):
         outcome: RunOutcome,
     ) -> EscalationView | None: ...
 
-    async def fail_run(self, run_id: uuid.UUID, *, error_code: str, latency_ms: int) -> None: ...
+    async def fail_run(
+        self,
+        run_id: uuid.UUID,
+        *,
+        error_code: str,
+        latency_ms: int,
+        langfuse_trace_id: str | None = None,
+    ) -> None: ...
+
+    async def list_runs(
+        self,
+        *,
+        status: str | None = None,
+        intent: str | None = None,
+        escalated: bool | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[RunSummaryView], str | None]:
+        """Admin run list, newest first, keyset-paginated on (started_at, id)."""
+        ...
+
+    async def get_run(self, run_id: uuid.UUID) -> RunDetailView | None: ...
 
 
 class RunObserver(Protocol):
